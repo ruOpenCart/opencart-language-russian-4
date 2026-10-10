@@ -28,6 +28,8 @@ class Russian extends \Opencart\System\Engine\Controller
 		$data['save'] = $this->url->link('extension/ocn_language_russian/language/russian.save', 'user_token=' . $this->session->data['user_token']);
 		$data['translate'] = $this->url->link('extension/ocn_language_russian/language/russian.translate', 'user_token=' . $this->session->data['user_token']);
 		$data['check'] = $this->url->link('extension/ocn_language_russian/language/russian.check', 'user_token=' . $this->session->data['user_token']);
+		$data['compare'] = $this->url->link('extension/ocn_language_russian/language/russian.compare', 'user_token=' . $this->session->data['user_token']);
+		$data['upgrade'] = $this->url->link('extension/ocn_language_russian/language/russian.upgrade', 'user_token=' . $this->session->data['user_token']);
 		$data['back'] = $this->url->link('marketplace/extension', 'user_token=' . $this->session->data['user_token'] . '&type=language');
 
 		$data['language_russian_status'] = $this->config->get('language_russian_status');
@@ -152,6 +154,89 @@ class Russian extends \Opencart\System\Engine\Controller
 					$json['newer'] = false;
 					$json['message'] = $this->language->get('text_update_current');
 				}
+			}
+		}
+
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($json));
+	}
+
+	public function compare(): void
+	{
+		$this->load->language('extension/ocn_language_russian/language/russian');
+
+		$json = [];
+
+		if (!$this->user->hasPermission('access', 'extension/ocn_language_russian/language/russian') && !$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
+			$json['error'] = $this->language->get('error_permission');
+		}
+
+		if (!$json) {
+			$diff = $this->packageDiff();
+			$remote = $diff['remote'];
+
+			if ($remote !== null) {
+				$json['version'] = $remote['version'];
+				$json['url'] = $remote['url'];
+				$json['kind'] = $remote['kind'];
+				$json['newer'] = $diff['newer'];
+				$json['message'] = $diff['newer']
+					? sprintf($this->language->get($remote['kind'] === 'tag' ? 'text_update_tag' : 'text_update_available'), $remote['version'])
+					: $this->language->get('text_update_current');
+			}
+
+			if ($diff['error'] !== '') {
+				$json['error'] = $diff['error'];
+			} elseif (!$diff['newer']) {
+				$json['newer'] = false;
+				$json['files_message'] = $this->language->get('text_update_not_newer');
+			} else {
+				$json['changed'] = $diff['changed'];
+				$json['added'] = $diff['added'];
+				$json['removed'] = $diff['removed'];
+
+				if (!$diff['changed'] && !$diff['added'] && !$diff['removed']) {
+					$json['files_message'] = $this->language->get('text_update_same');
+				}
+			}
+		}
+
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($json));
+	}
+
+	public function upgrade(): void
+	{
+		$this->load->language('extension/ocn_language_russian/language/russian');
+
+		$json = [];
+
+		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
+			$json['error'] = $this->language->get('error_permission');
+		}
+
+		$diff = null;
+
+		if (!$json) {
+			$diff = $this->packageDiff();
+
+			if ($diff['error'] !== '') {
+				$json['error'] = $diff['error'];
+			} elseif (!$diff['newer'] || $diff['remote'] === null) {
+				$json['error'] = $this->language->get('text_update_not_newer');
+			} elseif (!$diff['changed'] && !$diff['added'] && !$diff['removed']) {
+				$json['error'] = $this->language->get('text_update_same');
+			}
+		}
+
+		if (!$json && $diff !== null) {
+			$written = $this->applyPackageDiff($diff);
+
+			if ($written['error'] !== '') {
+				$json['error'] = $written['error'];
+			} else {
+				$json['success'] = sprintf($this->language->get('text_upgrade_success'), (string)count($diff['changed']), (string)count($diff['added']), (string)count($diff['removed']));
+				$json['version'] = $this->extensionVersion();
 			}
 		}
 
@@ -1420,7 +1505,7 @@ class Russian extends \Opencart\System\Engine\Controller
 	}
 
 	/**
-	 * @return array{version: string, url: string, kind: string}|null
+	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
 	private function latestGithubRelease(string $repo): ?array
 	{
@@ -1439,11 +1524,11 @@ class Russian extends \Opencart\System\Engine\Controller
 	}
 
 	/**
-	 * @return array{version: string, url: string, kind: string}|null
+	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
 	private function githubRelease(string $repo): ?array
 	{
-		$response = $this->githubGet('https://api.github.com/repos/' . $repo . '/releases/latest');
+		$response = $this->githubGet('https://api.github.com/repos/' . $repo . '/releases/latest', $repo);
 
 		if ($response['status'] === 404) {
 			return null;
@@ -1453,27 +1538,29 @@ class Russian extends \Opencart\System\Engine\Controller
 			return null;
 		}
 
-		$version = $this->plainVersion((string)($response['body']['tag_name'] ?? ''));
+		$ref = trim((string)($response['body']['tag_name'] ?? ''));
+		$version = $this->plainVersion($ref);
 
-		if ($version === '') {
+		if ($version === '' || !$this->githubRefAllowed($ref)) {
 			return null;
 		}
 
 		$url = trim((string)($response['body']['html_url'] ?? ''));
 
 		if ($url === '') {
-			$url = 'https://github.com/' . $repo . '/releases/tag/' . rawurlencode((string)($response['body']['tag_name'] ?? $version));
+			$url = 'https://github.com/' . $repo . '/releases/tag/' . rawurlencode($ref);
 		}
 
 		return [
 			'version' => $version,
 			'url' => $url,
-			'kind' => 'release'
+			'kind' => 'release',
+			'ref' => $ref
 		];
 	}
 
 	/**
-	 * @return array{version: string, url: string, kind: string}|null
+	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
 	private function githubBestTag(string $repo): ?array
 	{
@@ -1483,7 +1570,7 @@ class Russian extends \Opencart\System\Engine\Controller
 		$ok = false;
 
 		for ($page = 0; $page < 5 && $url !== ''; $page++) {
-			$response = $this->githubGet($url);
+			$response = $this->githubGet($url, $repo);
 
 			if ($response['status'] !== 200 || !is_array($response['body'])) {
 				return $ok ? $this->tagResult($repo, $best, $best_name) : null;
@@ -1524,60 +1611,85 @@ class Russian extends \Opencart\System\Engine\Controller
 	}
 
 	/**
-	 * @return array{version: string, url: string, kind: string}|null
+	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
 	private function tagResult(string $repo, string $version, string $name): ?array
 	{
-		if ($version === '') {
+		$tag = $name !== '' ? $name : $version;
+
+		if ($version === '' || !$this->githubRefAllowed($tag)) {
 			return null;
 		}
-
-		$tag = $name !== '' ? $name : $version;
 
 		return [
 			'version' => $version,
 			'url' => 'https://github.com/' . $repo . '/releases/tag/' . rawurlencode($tag),
-			'kind' => 'tag'
+			'kind' => 'tag',
+			'ref' => $tag
 		];
 	}
 
 	/**
 	 * @return array{status: int, body: array<mixed>|null, next: string}
 	 */
-	private function githubGet(string $url): array
+	private function githubGet(string $url, string $repo, int $timeout = 5): array
 	{
-		$curl = curl_init();
+		$current = $url;
 
-		curl_setopt_array($curl, [
-			CURLOPT_URL => $url,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_HEADER => true,
-			CURLOPT_CONNECTTIMEOUT => 5,
-			CURLOPT_TIMEOUT => 5,
-			CURLOPT_USERAGENT => 'ocn-language-russian',
-			CURLOPT_HTTPHEADER => ['Accept: application/vnd.github+json'],
-			CURLOPT_FOLLOWLOCATION => true
-		]);
+		for ($hop = 0; $hop < 3; $hop++) {
+			if (!$this->githubApiUrlAllowed($current, $repo)) {
+				return ['status' => 0, 'body' => null, 'next' => ''];
+			}
 
-		$body = curl_exec($curl);
-		$status = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
-		$header_size = (int)curl_getinfo($curl, CURLINFO_HEADER_SIZE);
-		$error = curl_errno($curl);
-		curl_close($curl);
+			$curl = curl_init();
 
-		if ($body === false || $error) {
-			return ['status' => 0, 'body' => null, 'next' => ''];
+			curl_setopt_array($curl, [
+				CURLOPT_URL => $current,
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_HEADER => true,
+				CURLOPT_CONNECTTIMEOUT => 5,
+				CURLOPT_TIMEOUT => $timeout,
+				CURLOPT_USERAGENT => 'ocn-language-russian',
+				CURLOPT_HTTPHEADER => ['Accept: application/vnd.github+json'],
+				CURLOPT_FOLLOWLOCATION => false,
+				CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+				CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS
+			]);
+
+			$body = curl_exec($curl);
+			$status = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
+			$header_size = (int)curl_getinfo($curl, CURLINFO_HEADER_SIZE);
+			$error = curl_errno($curl);
+			curl_close($curl);
+
+			if ($body === false || $error) {
+				return ['status' => 0, 'body' => null, 'next' => ''];
+			}
+
+			$headers = substr((string)$body, 0, $header_size);
+			$payload = substr((string)$body, $header_size);
+
+			if (in_array($status, [301, 302, 303, 307, 308], true)) {
+				$location = $this->headerLocation($headers);
+
+				if ($location === '') {
+					return ['status' => 0, 'body' => null, 'next' => ''];
+				}
+
+				$current = $this->absoluteUrl($current, $location);
+				continue;
+			}
+
+			$decoded = json_decode($payload, true);
+
+			return [
+				'status' => $status,
+				'body' => is_array($decoded) ? $decoded : null,
+				'next' => $this->githubNextLink($headers)
+			];
 		}
 
-		$headers = substr((string)$body, 0, $header_size);
-		$payload = substr((string)$body, $header_size);
-		$decoded = json_decode($payload, true);
-
-		return [
-			'status' => $status,
-			'body' => is_array($decoded) ? $decoded : null,
-			'next' => $this->githubNextLink($headers)
-		];
+		return ['status' => 0, 'body' => null, 'next' => ''];
 	}
 
 	private function githubNextLink(string $headers): string
@@ -1710,5 +1822,752 @@ class Russian extends \Opencart\System\Engine\Controller
 		$install = json_decode((string)file_get_contents($file), true);
 
 		return is_array($install) ? $install : [];
+	}
+
+	/**
+	 * @return array{error: string, newer: bool, repo: string, ref: string, remote: array{version: string, url: string, kind: string, ref: string}|null, changed: array<int, string>, added: array<int, string>, removed: array<int, string>, remote_files: array<string, string>, remote_sizes: array<string, int>}
+	 */
+	private function packageDiff(): array
+	{
+		$result = [
+			'error' => '',
+			'newer' => false,
+			'repo' => '',
+			'ref' => '',
+			'remote' => null,
+			'changed' => [],
+			'added' => [],
+			'removed' => [],
+			'remote_files' => [],
+			'remote_sizes' => []
+		];
+
+		$repo = $this->githubRepo();
+
+		if ($repo === null || !$this->repoAllowed($repo)) {
+			$result['error'] = $this->language->get('error_update_link');
+
+			return $result;
+		}
+
+		$result['repo'] = $repo;
+		$remote = $this->latestGithubRelease($repo);
+
+		if ($remote === null || empty($remote['ref'])) {
+			$result['error'] = $this->language->get('error_update');
+
+			return $result;
+		}
+
+		$result['remote'] = $remote;
+		$result['ref'] = $remote['ref'];
+
+		if ($this->compareVersions($remote['version'], $this->extensionVersion()) <= 0) {
+			return $result;
+		}
+
+		$result['newer'] = true;
+		$root = $this->extensionRoot();
+
+		if ($root === '') {
+			$result['error'] = $this->language->get('error_update_files');
+
+			return $result;
+		}
+
+		$remote_package = $this->remotePackageFiles($repo, $remote['ref']);
+
+		if ($remote_package === null) {
+			$result['error'] = $this->language->get('error_update_files');
+
+			return $result;
+		}
+
+		$local_files = $this->localPackageFiles($root);
+
+		if ($local_files === null) {
+			$result['error'] = $this->language->get('error_update_files');
+
+			return $result;
+		}
+
+		foreach ($remote_package['files'] as $path => $sha) {
+			if (!isset($local_files[$path])) {
+				$result['added'][] = $path;
+			} elseif (!hash_equals($local_files[$path], $sha)) {
+				$result['changed'][] = $path;
+			}
+		}
+
+		foreach ($local_files as $path => $sha) {
+			if (!isset($remote_package['files'][$path])) {
+				$result['removed'][] = $path;
+			}
+		}
+
+		sort($result['changed']);
+		sort($result['added']);
+		sort($result['removed']);
+
+		$result['remote_files'] = $remote_package['files'];
+		$result['remote_sizes'] = $remote_package['sizes'];
+
+		return $result;
+	}
+
+	/**
+	 * @param array{changed: array<int, string>, added: array<int, string>, removed: array<int, string>, remote_files: array<string, string>, remote_sizes: array<string, int>, repo: string, ref: string} $diff
+	 *
+	 * @return array{error: string}
+	 */
+	private function applyPackageDiff(array $diff): array
+	{
+		$root = $this->extensionRoot();
+
+		if ($root === '' || !$this->repoAllowed($diff['repo']) || !$this->githubRefAllowed($diff['ref'])) {
+			return ['error' => $this->language->get('error_upgrade')];
+		}
+
+		$temp = $this->updateTempDirectory();
+
+		if ($temp === '') {
+			return ['error' => $this->language->get('error_upgrade')];
+		}
+
+		$downloads = array_merge($diff['changed'], $diff['added']);
+
+		try {
+			foreach ($downloads as $relative) {
+				if (!isset($diff['remote_files'][$relative], $diff['remote_sizes'][$relative])) {
+					return ['error' => $this->language->get('error_upgrade')];
+				}
+
+				$binary = $this->downloadPackageFile($diff['repo'], $diff['ref'], $relative);
+
+				if ($binary === null || strlen($binary) !== $diff['remote_sizes'][$relative]) {
+					return ['error' => $this->language->get('error_upgrade')];
+				}
+
+				$sha = sha1('blob ' . strlen($binary) . "\0" . $binary);
+
+				if (!hash_equals($diff['remote_files'][$relative], $sha) || !$this->writeTempFile($temp, $relative, $binary)) {
+					return ['error' => $this->language->get('error_upgrade')];
+				}
+			}
+
+			$twig = false;
+
+			foreach ($downloads as $relative) {
+				$binary = file_get_contents($temp . $relative);
+
+				if ($binary === false || !$this->writeExtensionFile($root, $relative, $binary)) {
+					return ['error' => $this->language->get('error_upgrade_write')];
+				}
+
+				if (str_ends_with(strtolower($relative), '.twig')) {
+					$twig = true;
+				}
+			}
+
+			foreach ($diff['removed'] as $relative) {
+				if (!$this->deleteExtensionFile($root, $relative)) {
+					return ['error' => $this->language->get('error_upgrade_write')];
+				}
+
+				if (str_ends_with(strtolower($relative), '.twig')) {
+					$twig = true;
+				}
+			}
+
+			$this->pruneEmptyDirectories($root);
+
+			if ($twig) {
+				$this->clearTemplateCache();
+			}
+
+			return ['error' => ''];
+		} finally {
+			$this->removeDirectory($temp);
+		}
+	}
+
+	/**
+	 * @return array{files: array<string, string>, sizes: array<string, int>}|null
+	 */
+	private function remotePackageFiles(string $repo, string $ref): ?array
+	{
+		if (!$this->githubRefAllowed($ref) || !$this->repoAllowed($repo)) {
+			return null;
+		}
+
+		$url = 'https://api.github.com/repos/' . $repo . '/git/trees/' . rawurlencode($ref) . '?recursive=1';
+		$response = $this->githubGet($url, $repo, 15);
+
+		if ($response['status'] !== 200 || !is_array($response['body'])) {
+			return null;
+		}
+
+		if (!empty($response['body']['truncated']) || !isset($response['body']['tree']) || !is_array($response['body']['tree'])) {
+			return null;
+		}
+
+		$prefix = $this->packagePrefix();
+		$files = [];
+		$sizes = [];
+
+		foreach ($response['body']['tree'] as $item) {
+			if (!is_array($item) || ($item['type'] ?? '') !== 'blob') {
+				continue;
+			}
+
+			$path = str_replace('\\', '/', (string)($item['path'] ?? ''));
+
+			if (!str_starts_with($path, $prefix)) {
+				continue;
+			}
+
+			$relative = substr($path, strlen($prefix));
+			$sha = strtolower((string)($item['sha'] ?? ''));
+			$size = (int)($item['size'] ?? -1);
+
+			if (!$this->safeRelativePath($relative) || !preg_match('/^[a-f0-9]{40}$/', $sha) || $size < 0 || $size > 2097152) {
+				return null;
+			}
+
+			$files[$relative] = $sha;
+			$sizes[$relative] = $size;
+		}
+
+		if (!isset($files['install.json'])) {
+			return null;
+		}
+
+		return ['files' => $files, 'sizes' => $sizes];
+	}
+
+	/**
+	 * @return array<string, string>|null
+	 */
+	private function localPackageFiles(string $root): ?array
+	{
+		try {
+			$iterator = new \RecursiveIteratorIterator(
+				new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS)
+			);
+		} catch (\UnexpectedValueException $exception) {
+			return null;
+		}
+
+		$files = [];
+
+		foreach ($iterator as $file) {
+			if (!$file instanceof \SplFileInfo || $file->isLink() || !$file->isFile()) {
+				continue;
+			}
+
+			$real = $file->getRealPath();
+
+			if ($real === false) {
+				return null;
+			}
+
+			$real = str_replace('\\', '/', $real);
+
+			if (!str_starts_with($real, $root)) {
+				return null;
+			}
+
+			$relative = substr($real, strlen($root));
+
+			if (!$this->safeRelativePath($relative)) {
+				return null;
+			}
+
+			$content = file_get_contents($real);
+
+			if ($content === false) {
+				return null;
+			}
+
+			$files[$relative] = sha1('blob ' . strlen($content) . "\0" . $content);
+		}
+
+		return $files;
+	}
+
+	private function downloadPackageFile(string $repo, string $ref, string $relative): ?string
+	{
+		$url = $this->packageFileUrl($repo, $ref, $relative);
+
+		if ($url === '') {
+			return null;
+		}
+
+		return $this->httpGetBinary($url, $repo);
+	}
+
+	private function packageFileUrl(string $repo, string $ref, string $relative): string
+	{
+		if (!$this->githubRefAllowed($ref) || !$this->safeRelativePath($relative) || !$this->repoAllowed($repo)) {
+			return '';
+		}
+
+		$encoded = implode('/', array_map('rawurlencode', explode('/', $relative)));
+		$url = 'https://raw.githubusercontent.com/' . $repo . '/' . rawurlencode($ref) . '/' . $this->packagePrefix() . $encoded;
+
+		return $this->rawUrlAllowed($url, $repo) ? $url : '';
+	}
+
+	private function httpGetBinary(string $url, string $repo): ?string
+	{
+		$current = $url;
+
+		for ($hop = 0; $hop < 3; $hop++) {
+			if (!$this->rawUrlAllowed($current, $repo)) {
+				return null;
+			}
+
+			$curl = curl_init();
+
+			curl_setopt_array($curl, [
+				CURLOPT_URL => $current,
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_HEADER => true,
+				CURLOPT_FOLLOWLOCATION => false,
+				CURLOPT_CONNECTTIMEOUT => 5,
+				CURLOPT_TIMEOUT => 15,
+				CURLOPT_USERAGENT => 'ocn-language-russian',
+				CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+				CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS
+			]);
+
+			$body = curl_exec($curl);
+			$status = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
+			$header_size = (int)curl_getinfo($curl, CURLINFO_HEADER_SIZE);
+			$error = curl_errno($curl);
+			curl_close($curl);
+
+			if ($body === false || $error) {
+				return null;
+			}
+
+			$headers = substr((string)$body, 0, $header_size);
+			$payload = substr((string)$body, $header_size);
+
+			if (in_array($status, [301, 302, 303, 307, 308], true)) {
+				$location = $this->headerLocation($headers);
+
+				if ($location === '') {
+					return null;
+				}
+
+				$current = $this->absoluteUrl($current, $location);
+				continue;
+			}
+
+			if ($status !== 200) {
+				return null;
+			}
+
+			return $payload;
+		}
+
+		return null;
+	}
+
+	private function writeTempFile(string $temp, string $relative, string $content): bool
+	{
+		if (!$this->safeRelativePath($relative)) {
+			return false;
+		}
+
+		$target = $temp . $relative;
+
+		if (!$this->makeDirectory($temp, dirname($target)) || is_link($target)) {
+			return false;
+		}
+
+		if (file_put_contents($target, $content) === false) {
+			return false;
+		}
+
+		$real = realpath($target);
+
+		if ($real === false) {
+			return false;
+		}
+
+		return str_starts_with(str_replace('\\', '/', $real), $temp);
+	}
+
+	private function writeExtensionFile(string $root, string $relative, string $content): bool
+	{
+		if (!$this->safeRelativePath($relative) || $this->pathHasLink($root, $relative)) {
+			return false;
+		}
+
+		$target = $root . $relative;
+
+		if (!$this->makeDirectory($root, dirname($target)) || is_link($target)) {
+			return false;
+		}
+
+		if (file_put_contents($target, $content) === false) {
+			return false;
+		}
+
+		$real = realpath($target);
+
+		if ($real === false) {
+			return false;
+		}
+
+		$real = str_replace('\\', '/', $real);
+
+		return str_starts_with($real, $root) && $real !== rtrim($root, '/');
+	}
+
+	private function deleteExtensionFile(string $root, string $relative): bool
+	{
+		if (!$this->safeRelativePath($relative) || $this->pathHasLink($root, $relative)) {
+			return false;
+		}
+
+		$target = $root . $relative;
+
+		if (!file_exists($target)) {
+			return true;
+		}
+
+		if (is_link($target) || !is_file($target)) {
+			return false;
+		}
+
+		$real = realpath($target);
+
+		if ($real === false) {
+			return false;
+		}
+
+		$real = str_replace('\\', '/', $real);
+
+		if ($real === rtrim($root, '/') || !str_starts_with($real, $root)) {
+			return false;
+		}
+
+		return unlink($real);
+	}
+
+	private function makeDirectory(string $root, string $directory): bool
+	{
+		$root = rtrim(str_replace('\\', '/', $root), '/') . '/';
+		$directory = rtrim(str_replace('\\', '/', $directory), '/') . '/';
+
+		if (!str_starts_with($directory, $root)) {
+			return false;
+		}
+
+		$relative = trim(substr($directory, strlen($root)), '/');
+
+		if ($relative === '') {
+			return is_dir(rtrim($root, '/'));
+		}
+
+		if (!$this->safeRelativePath($relative)) {
+			return false;
+		}
+
+		$cursor = rtrim($root, '/');
+
+		foreach (explode('/', $relative) as $part) {
+			$cursor .= '/' . $part;
+
+			if (is_link($cursor)) {
+				return false;
+			}
+
+			if (is_dir($cursor)) {
+				continue;
+			}
+
+			if (file_exists($cursor) || !mkdir($cursor, 0777)) {
+				return false;
+			}
+		}
+
+		$real = realpath(rtrim($directory, '/'));
+
+		if ($real === false) {
+			return false;
+		}
+
+		$real = rtrim(str_replace('\\', '/', $real), '/') . '/';
+
+		return str_starts_with($real, $root);
+	}
+
+	private function pathHasLink(string $root, string $relative): bool
+	{
+		$cursor = rtrim(str_replace('\\', '/', $root), '/');
+
+		foreach (explode('/', $relative) as $part) {
+			$cursor .= '/' . $part;
+
+			if (is_link($cursor)) {
+				return true;
+			}
+
+			if (!file_exists($cursor)) {
+				return false;
+			}
+		}
+
+		return false;
+	}
+
+	private function safeRelativePath(string $path): bool
+	{
+		if ($path === '' || str_contains($path, "\0") || str_contains($path, '\\') || str_contains($path, ':')) {
+			return false;
+		}
+
+		if (str_starts_with($path, '/')) {
+			return false;
+		}
+
+		foreach (explode('/', $path) as $part) {
+			if ($part === '' || $part === '.' || $part === '..') {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function extensionRoot(): string
+	{
+		$real = realpath(DIR_EXTENSION . 'ocn_language_russian');
+
+		if ($real === false || !is_dir($real)) {
+			return '';
+		}
+
+		return rtrim(str_replace('\\', '/', $real), '/') . '/';
+	}
+
+	private function packagePrefix(): string
+	{
+		return 'ocn_language_russian.ocmod/';
+	}
+
+	private function githubRefAllowed(string $ref): bool
+	{
+		return $ref !== '' && (bool)preg_match('/^[A-Za-z0-9._-]{1,128}$/', $ref);
+	}
+
+	private function repoAllowed(string $repo): bool
+	{
+		return (bool)preg_match('#^[^/]+/[^/]+$#', $repo) && !str_contains($repo, '..') && !str_contains($repo, '\\') && !str_contains($repo, ':');
+	}
+
+	private function githubApiUrlAllowed(string $url, string $repo): bool
+	{
+		return $this->hostUrlAllowed($url, 'api.github.com', '/repos/' . $repo . '/');
+	}
+
+	private function rawUrlAllowed(string $url, string $repo): bool
+	{
+		if (!$this->hostUrlAllowed($url, 'raw.githubusercontent.com', '/' . $repo . '/')) {
+			return false;
+		}
+
+		$path = (string)(parse_url($url)['path'] ?? '');
+
+		return str_contains($path, '/' . trim($this->packagePrefix(), '/') . '/');
+	}
+
+	private function hostUrlAllowed(string $url, string $host, string $path_prefix): bool
+	{
+		if (preg_match('/[\s\x00-\x1F]/', $url) || str_contains($url, '\\')) {
+			return false;
+		}
+
+		$parts = parse_url($url);
+
+		if (!is_array($parts) || isset($parts['user']) || isset($parts['pass']) || isset($parts['port']) || isset($parts['fragment'])) {
+			return false;
+		}
+
+		$scheme = strtolower((string)($parts['scheme'] ?? ''));
+		$url_host = strtolower((string)($parts['host'] ?? ''));
+		$path = (string)($parts['path'] ?? '');
+
+		if ($scheme !== 'https' || $url_host !== $host) {
+			return false;
+		}
+
+		return str_starts_with($path, $path_prefix) && !str_contains($path, '/../');
+	}
+
+	private function headerLocation(string $headers): string
+	{
+		if (!preg_match('/^Location:\s*(\S+)/mi', $headers, $match)) {
+			return '';
+		}
+
+		return trim($match[1]);
+	}
+
+	private function absoluteUrl(string $base, string $location): string
+	{
+		if (preg_match('#^https://#i', $location)) {
+			return $location;
+		}
+
+		$parts = parse_url($base);
+
+		if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+			return '';
+		}
+
+		if (str_starts_with($location, '/')) {
+			return strtolower((string)$parts['scheme']) . '://' . $parts['host'] . $location;
+		}
+
+		$path = (string)($parts['path'] ?? '/');
+		$dir = rtrim(str_replace('\\', '/', dirname($path)), '/');
+
+		return strtolower((string)$parts['scheme']) . '://' . $parts['host'] . $dir . '/' . $location;
+	}
+
+	private function updateTempDirectory(): string
+	{
+		$cache = realpath(DIR_CACHE);
+
+		if ($cache === false || !is_dir($cache)) {
+			return '';
+		}
+
+		$cache = rtrim(str_replace('\\', '/', $cache), '/') . '/';
+		$path = $cache . 'ocn_language_update_' . bin2hex(random_bytes(8));
+
+		if (!mkdir($path, 0777)) {
+			return '';
+		}
+
+		$real = realpath($path);
+
+		if ($real === false) {
+			return '';
+		}
+
+		$real = rtrim(str_replace('\\', '/', $real), '/') . '/';
+
+		if (!str_starts_with($real, $cache) || !str_contains($real, 'ocn_language_update_')) {
+			return '';
+		}
+
+		return $real;
+	}
+
+	private function removeDirectory(string $directory): void
+	{
+		if ($directory === '' || !is_dir($directory)) {
+			return;
+		}
+
+		$real = realpath($directory);
+		$cache = realpath(DIR_CACHE);
+
+		if ($real === false || $cache === false) {
+			return;
+		}
+
+		$real = rtrim(str_replace('\\', '/', $real), '/');
+		$cache = rtrim(str_replace('\\', '/', $cache), '/') . '/';
+
+		if (!str_starts_with($real . '/', $cache) || !str_contains($real, 'ocn_language_update_')) {
+			return;
+		}
+
+		try {
+			$iterator = new \RecursiveIteratorIterator(
+				new \RecursiveDirectoryIterator($real, \FilesystemIterator::SKIP_DOTS),
+				\RecursiveIteratorIterator::CHILD_FIRST
+			);
+		} catch (\UnexpectedValueException $exception) {
+			return;
+		}
+
+		foreach ($iterator as $item) {
+			if ($item->isLink() || !$item->isDir()) {
+				unlink($item->getPathname());
+			} else {
+				rmdir($item->getPathname());
+			}
+		}
+
+		rmdir($real);
+	}
+
+	private function pruneEmptyDirectories(string $root): void
+	{
+		try {
+			$iterator = new \RecursiveIteratorIterator(
+				new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+				\RecursiveIteratorIterator::CHILD_FIRST
+			);
+		} catch (\UnexpectedValueException $exception) {
+			return;
+		}
+
+		foreach ($iterator as $item) {
+			if (!$item->isDir() || $item->isLink()) {
+				continue;
+			}
+
+			$real = $item->getRealPath();
+
+			if ($real === false) {
+				continue;
+			}
+
+			$real = rtrim(str_replace('\\', '/', $real), '/') . '/';
+
+			if ($real === $root || !str_starts_with($real, $root)) {
+				continue;
+			}
+
+			$entries = scandir($real);
+
+			if ($entries !== false && count($entries) === 2) {
+				rmdir(rtrim($real, '/'));
+			}
+		}
+	}
+
+	private function clearTemplateCache(): void
+	{
+		$directories = glob(DIR_CACHE . 'template/*', GLOB_ONLYDIR);
+
+		if (!$directories) {
+			return;
+		}
+
+		foreach ($directories as $directory) {
+			$files = glob($directory . '/*');
+
+			if ($files) {
+				foreach ($files as $file) {
+					if (is_file($file)) {
+						unlink($file);
+					}
+				}
+			}
+
+			if (is_dir($directory)) {
+				rmdir($directory);
+			}
+		}
 	}
 }

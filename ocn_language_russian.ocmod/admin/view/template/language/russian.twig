@@ -22,6 +22,7 @@
           <li class="nav-item"><a href="#tab-status" data-bs-toggle="tab" class="nav-link active">{{ tab_status }}</a></li>
           <li class="nav-item"><a href="#tab-setting" data-bs-toggle="tab" class="nav-link">{{ tab_setting }}</a></li>
           <li class="nav-item"><a href="#tab-translation" data-bs-toggle="tab" class="nav-link">{{ tab_translation }}</a></li>
+          <li class="nav-item"><a href="#tab-update" data-bs-toggle="tab" class="nav-link">{{ tab_update }}</a></li>
         </ul>
         <div class="tab-content">
             <div id="tab-status" class="tab-pane active">
@@ -198,6 +199,27 @@
               </form>
             {% endif %}
           </div>
+          <div id="tab-update" class="tab-pane">
+            <div class="row mb-3 mt-3">
+              <div class="col-sm-2 col-form-label">{{ entry_version_installed }}</div>
+              <div class="col-sm-10">
+                <div class="form-control-plaintext" id="update-installed-version">{{ extension_version }}</div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <div class="col-sm-2 col-form-label">{{ entry_version_available }}</div>
+              <div class="col-sm-10">
+                <div class="form-control-plaintext" id="update-available-version">{{ text_update_checking }}</div>
+                <div id="update-remote"></div>
+              </div>
+            </div>
+            <p>{{ text_update_help }}</p>
+            <div class="mb-3">
+              <button type="button" id="button-compare" data-icon="fa-search" class="btn btn-secondary"><i class="fas fa-search"></i> {{ button_compare }}</button>
+              <button type="button" id="button-upgrade" data-icon="fa-download" class="btn btn-secondary" disabled><i class="fas fa-download"></i> {{ button_upgrade }}</button>
+            </div>
+            <div id="update-files"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -343,8 +365,82 @@ $('#form-translation').on('submit', function(e) {
     });
 });
 
+var updateReady = false;
+
 $('#button-check-update').on('click', function() {
     checkLanguageUpdate();
+});
+
+$('#button-compare').on('click', function() {
+    var button = $(this);
+
+    if (button.prop('disabled')) {
+        return;
+    }
+
+    updateReady = false;
+    setUpdateBusy(true, button);
+    $('#update-files').empty();
+
+    $.ajax({
+        url: '{{ compare }}'.replaceAll('&amp;', '&'),
+        dataType: 'json',
+        success: function(json) {
+            applyCompareResult(json);
+        },
+        error: function() {
+            applyCompareResult({error: {{ error_update_files|json_encode|raw }}});
+        },
+        complete: function() {
+            setUpdateBusy(false);
+        }
+    });
+});
+
+$('#button-upgrade').on('click', function() {
+    var button = $(this);
+
+    if (button.prop('disabled') || !updateReady) {
+        return;
+    }
+
+    setUpdateBusy(true, button);
+
+    $.ajax({
+        url: '{{ upgrade }}'.replaceAll('&amp;', '&'),
+        type: 'post',
+        data: {apply: 1},
+        dataType: 'json',
+        success: function(json) {
+            $('.alert-dismissible').remove();
+
+            if (json['error']) {
+                $('#alert').prepend('<div class="alert alert-danger alert-dismissible"><i class="fa-solid fa-circle-exclamation"></i> ' + json['error'] + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+                setUpdateBusy(false);
+                return;
+            }
+
+            if (json['success']) {
+                updateReady = false;
+                $('#alert').prepend('<div class="alert alert-success alert-dismissible"><i class="fa-solid fa-circle-check"></i> ' + json['success'] + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+
+                if (json['version']) {
+                    $('#update-installed-version').text(json['version']);
+                }
+
+                setUpdateBusy(false);
+                window.setTimeout(function() {
+                    window.location.reload();
+                }, 800);
+            }
+        },
+        error: function() {
+            $('#alert').prepend('<div class="alert alert-danger alert-dismissible"><i class="fa-solid fa-circle-exclamation"></i> ' + {{ error_upgrade|json_encode|raw }} + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+        },
+        complete: function() {
+            setUpdateBusy(false);
+        }
+    });
 });
 
 checkLanguageUpdate();
@@ -370,71 +466,206 @@ function checkLanguageUpdate() {
             icon.removeClass('fa-circle-notch fa-spin').addClass('fa-sync-alt');
         },
         success: function(json) {
-            if (json['error']) {
-                showLanguageUpdateAlert('alert-danger', function(alert) {
-                    alert.append(document.createTextNode(json['error']));
-                });
-                return;
-            }
-
-            if (json['newer']) {
-                showLanguageUpdateAlert(json['kind'] === 'release' ? 'alert-success' : 'alert-info', function(alert) {
-                    var message = json['message'] || '';
-                    var version = json['version'] || '';
-                    var start = version ? message.indexOf(version) : -1;
-                    var link = $('<a>', {
-                        href: json['url'],
-                        target: '_blank',
-                        rel: 'noopener',
-                        text: version
-                    });
-
-                    if (start >= 0 && json['url']) {
-                        alert.append(document.createTextNode(message.substring(0, start)));
-                        alert.append(link);
-                        alert.append(document.createTextNode(message.substring(start + version.length)));
-                    } else if (json['url']) {
-                        alert.append(document.createTextNode(message + ' '));
-                        alert.append(link);
-                    } else {
-                        alert.append(document.createTextNode(message));
-                    }
-                });
-                return;
-            }
-
-            showLanguageUpdateAlert('alert-secondary', function(alert) {
-                alert.append(document.createTextNode(json['message'] || ''));
-            });
+            renderLanguageUpdate('#alert', json, true);
+            renderLanguageUpdate('#update-remote', versionAlertJson(json), false);
+            renderAvailableVersion(json);
         },
         error: function() {
-            showLanguageUpdateAlert('alert-danger', function(alert) {
-                alert.append(document.createTextNode({{ error_update|json_encode|raw }}));
-            });
+            var json = {error: {{ error_update|json_encode|raw }}};
+
+            renderLanguageUpdate('#alert', json, true);
+            renderLanguageUpdate('#update-remote', json, false);
+            $('#update-available-version').text('');
         }
     });
 }
 
-function showLanguageUpdateAlert(type, fill) {
-    $('#alert-language-update').remove();
+function versionAlertJson(json) {
+    var copy = $.extend({}, json);
 
-    var icon = 'fa-circle-exclamation';
+    if (copy['message']) {
+        delete copy['error'];
+    }
 
+    return copy;
+}
+
+function applyCompareResult(json) {
+    var changed = json['changed'] || [];
+    var added = json['added'] || [];
+    var removed = json['removed'] || [];
+
+    updateReady = !json['error'] && !!json['newer'] && (changed.length + added.length + removed.length) > 0;
+    renderLanguageUpdate('#update-remote', versionAlertJson(json), false);
+    renderAvailableVersion(json);
+    renderUpdateFiles(json);
+    setUpdateBusy(false);
+}
+
+function renderAvailableVersion(json) {
+    var box = $('#update-available-version');
+
+    box.empty();
+
+    if (!json || !json['version']) {
+        return;
+    }
+
+    if (json['url']) {
+        box.append($('<a>', {
+            href: json['url'],
+            target: '_blank',
+            rel: 'noopener',
+            text: json['version']
+        }));
+        return;
+    }
+
+    box.text(json['version']);
+}
+
+function renderUpdateFiles(json) {
+    var box = $('#update-files');
+
+    box.empty();
+
+    if (json['error']) {
+        box.append($('<div class="alert alert-danger"></div>').text(json['error']));
+        return;
+    }
+
+    if (json['files_message']) {
+        box.append($('<div class="alert alert-secondary"></div>').text(json['files_message']));
+    }
+
+    var groups = [
+        ['changed', {{ text_file_changed|json_encode|raw }}],
+        ['added', {{ text_file_added|json_encode|raw }}],
+        ['removed', {{ text_file_removed|json_encode|raw }}]
+    ];
+    var rows = [];
+
+    $.each(groups, function(_, group) {
+        $.each(json[group[0]] || [], function(_, path) {
+            rows.push({path: path, label: group[1]});
+        });
+    });
+
+    if (!rows.length) {
+        return;
+    }
+
+    var table = $('<table class="table table-bordered align-middle mb-0"></table>');
+    var head = $('<tr></tr>');
+
+    head.append($('<th></th>').text({{ column_file|json_encode|raw }}));
+    head.append($('<th></th>').text({{ column_change|json_encode|raw }}));
+    table.append($('<thead></thead>').append(head));
+
+    var body = $('<tbody></tbody>');
+
+    $.each(rows, function(_, row) {
+        var line = $('<tr></tr>');
+
+        line.append($('<td></td>').text(row.path));
+        line.append($('<td></td>').text(row.label));
+        body.append(line);
+    });
+
+    table.append(body);
+    box.append($('<div class="table-responsive"></div>').append(table));
+}
+
+function setUpdateBusy(busy, button) {
+    $('#button-compare, #button-upgrade').each(function() {
+        var item = $(this);
+        var icon = item.find('i');
+        var idle = item.attr('data-icon');
+
+        icon.removeClass('fa-circle-notch fa-spin').addClass(idle);
+
+        if (busy && button && item.is(button)) {
+            icon.removeClass(idle).addClass('fa-circle-notch fa-spin');
+        }
+    });
+
+    $('#button-compare').prop('disabled', busy);
+    $('#button-upgrade').prop('disabled', busy || !updateReady);
+}
+
+function languageUpdateClass(json) {
+    if (!json || json['error']) {
+        return 'alert-danger';
+    }
+
+    if (json['newer']) {
+        return json['kind'] === 'release' ? 'alert-success' : 'alert-info';
+    }
+
+    return 'alert-secondary';
+}
+
+function languageUpdateIcon(type) {
     if (type === 'alert-success' || type === 'alert-secondary') {
-        icon = 'fa-circle-check';
+        return 'fa-circle-check';
     }
 
     if (type === 'alert-info') {
-        icon = 'fa-circle-info';
+        return 'fa-circle-info';
     }
 
-    var alert = $('<div id="alert-language-update" class="alert alert-dismissible"></div>').addClass(type);
+    return 'fa-circle-exclamation';
+}
 
-    alert.append($('<i class="fa-solid"></i>').addClass(icon));
+function appendLanguageUpdateMessage(alert, json) {
+    var message = json['error'] || json['message'] || '';
+    var version = json['version'] || '';
+    var start = version ? message.indexOf(version) : -1;
+
+    if (start >= 0 && json['url']) {
+        alert.append(document.createTextNode(message.substring(0, start)));
+        alert.append($('<a>', {
+            href: json['url'],
+            target: '_blank',
+            rel: 'noopener',
+            text: version
+        }));
+        alert.append(document.createTextNode(message.substring(start + version.length)));
+        return;
+    }
+
+    if (json['url'] && json['newer']) {
+        alert.append(document.createTextNode(message + ' '));
+        alert.append($('<a>', {
+            href: json['url'],
+            target: '_blank',
+            rel: 'noopener',
+            text: version
+        }));
+        return;
+    }
+
+    alert.append(document.createTextNode(message));
+}
+
+function renderLanguageUpdate(target, json, dismissible) {
+    var type = languageUpdateClass(json);
+    var alert = $('<div class="alert"></div>').addClass(type);
+
+    alert.append($('<i class="fa-solid"></i>').addClass(languageUpdateIcon(type)));
     alert.append(document.createTextNode(' '));
-    fill(alert);
-    alert.append(' <button type="button" class="btn-close" data-bs-dismiss="alert"></button>');
-    $('#alert').prepend(alert);
+    appendLanguageUpdateMessage(alert, json);
+
+    if (dismissible) {
+        alert.attr('id', 'alert-language-update').addClass('alert-dismissible');
+        alert.append(' <button type="button" class="btn-close" data-bs-dismiss="alert"></button>');
+        $('#alert-language-update').remove();
+        $(target).prepend(alert);
+        return;
+    }
+
+    alert.addClass('mb-0');
+    $(target).empty().append(alert);
 }
 //--></script>
 {{ footer }}

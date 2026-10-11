@@ -59,6 +59,14 @@ class Russian extends \Opencart\System\Engine\Controller
 		$data['translation_all'] = $translation['all'];
 		$data['translation_error'] = $translation['error'];
 
+		$data['seo'] = $this->url->link('extension/ocn_language_russian/language/russian.seo', 'user_token=' . $this->session->data['user_token']);
+
+		$seo = $this->seoView();
+
+		$data['seo_rows'] = $seo['rows'];
+		$data['seo_error'] = $seo['error'];
+		$data['seo_multi_store'] = $seo['multi_store'];
+
 		$data['header'] = $this->load->controller('common/header');
 		$data['column_left'] = $this->load->controller('common/column_left');
 		$data['footer'] = $this->load->controller('common/footer');
@@ -305,6 +313,132 @@ class Russian extends \Opencart\System\Engine\Controller
 
 				$json['success'] = $this->language->get('text_translation_success');
 				$json['rows'] = $updated;
+			}
+		}
+
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($json));
+	}
+
+	public function seo(): void
+	{
+		$this->load->language('extension/ocn_language_russian/language/russian');
+
+		$json = [];
+
+		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
+			$json['error'] = $this->language->get('error_permission');
+		}
+
+		$language_id = $this->russianLanguageId();
+
+		if (!$json && !$language_id) {
+			$json['error'] = $this->language->get('error_seo_language');
+		}
+
+		$selected = $this->request->post['selected'] ?? [];
+		$keywords = $this->request->post['keyword'] ?? [];
+
+		if (!$json && (!is_array($selected) || !$selected)) {
+			$json['error'] = $this->language->get('error_seo');
+		}
+
+		$plan = [];
+
+		if (!$json && !is_array($keywords)) {
+			$json['error'] = $this->language->get('error_seo');
+		}
+
+		if (!$json) {
+			$pages = $this->seoPages();
+
+			foreach ($selected as $token) {
+				$item = $this->seoPlanItem((string)$token, $pages, $keywords);
+
+				if ($item === null) {
+					continue;
+				}
+
+				if ($item['error'] !== '') {
+					$json['error'] = $item['error'];
+					$plan = [];
+					break;
+				}
+
+				$plan[] = $item;
+			}
+
+			if (!$json && !$plan) {
+				$json['error'] = $this->language->get('error_seo');
+			}
+		}
+
+		if (!$json) {
+			$this->load->model('design/seo_url');
+
+			$pending = [];
+			$written = [];
+			$used = [];
+
+			foreach ($plan as $item) {
+				$current = $this->russianSeoKeyword($item['key'], $item['value'], $item['store_id'], $language_id);
+
+				if ($current !== '') {
+					$written[] = [
+						'key' => $item['token'],
+						'current' => $current,
+						'skipped' => true
+					];
+					continue;
+				}
+
+				$slot = $item['store_id'] . "\0" . oc_strtolower($item['keyword']);
+
+				if (isset($used[$slot])) {
+					$json['error'] = sprintf($this->language->get('error_seo_exists'), $item['keyword']);
+					break;
+				}
+
+				$conflict = $this->model_design_seo_url->getSeoUrlByKeyword($item['keyword'], $item['store_id']);
+
+				if ($conflict && (($conflict['key'] ?? '') !== $item['key'] || (string)($conflict['value'] ?? '') !== $item['value'])) {
+					$json['error'] = sprintf($this->language->get('error_seo_exists'), $item['keyword']);
+					break;
+				}
+
+				$used[$slot] = true;
+				$pending[] = $item;
+			}
+
+			if (!$json) {
+				$inserted = 0;
+
+				foreach ($pending as $item) {
+					$current = $this->russianSeoKeyword($item['key'], $item['value'], $item['store_id'], $language_id);
+
+					if ($current !== '') {
+						$written[] = [
+							'key' => $item['token'],
+							'current' => $current,
+							'skipped' => true
+						];
+						continue;
+					}
+
+					$this->model_design_seo_url->addSeoUrl($item['key'], $item['value'], $item['keyword'], $item['store_id'], $language_id, $item['sort_order']);
+					$inserted++;
+
+					$written[] = [
+						'key' => $item['token'],
+						'current' => $item['keyword'],
+						'skipped' => false
+					];
+				}
+
+				$json['success'] = $inserted > 0
+					? sprintf($this->language->get('text_seo_success'), (string)$inserted)
+					: $this->language->get('text_seo_none');
+				$json['rows'] = $written;
 			}
 		}
 
@@ -616,6 +750,407 @@ class Russian extends \Opencart\System\Engine\Controller
 		$language_info = $this->model_localisation_language->getLanguageByCode('ru-ru');
 
 		return $language_info ? (int)$language_info['language_id'] : 0;
+	}
+
+	/**
+	 * @return array<string, array{label: string, key: string, value: string, keyword: string}>
+	 */
+	private function seoPages(): array
+	{
+		return [
+			'register' => [
+				'label' => 'text_seo_register',
+				'key' => 'route',
+				'value' => 'account/register',
+				'keyword' => 'register'
+			],
+			'login' => [
+				'label' => 'text_seo_login',
+				'key' => 'route',
+				'value' => 'account/login',
+				'keyword' => 'login'
+			],
+			'logout' => [
+				'label' => 'text_seo_logout',
+				'key' => 'route',
+				'value' => 'account/logout',
+				'keyword' => 'logout'
+			],
+			'forgotten' => [
+				'label' => 'text_seo_forgotten',
+				'key' => 'route',
+				'value' => 'account/forgotten',
+				'keyword' => 'forgotten'
+			],
+			'account' => [
+				'label' => 'text_seo_account',
+				'key' => 'route',
+				'value' => 'account/account',
+				'keyword' => 'account'
+			],
+			'edit' => [
+				'label' => 'text_seo_edit',
+				'key' => 'route',
+				'value' => 'account/edit',
+				'keyword' => 'edit'
+			],
+			'password' => [
+				'label' => 'text_seo_password',
+				'key' => 'route',
+				'value' => 'account/password',
+				'keyword' => 'password'
+			],
+			'address' => [
+				'label' => 'text_seo_address',
+				'key' => 'route',
+				'value' => 'account/address',
+				'keyword' => 'address'
+			],
+			'wishlist' => [
+				'label' => 'text_seo_wishlist',
+				'key' => 'route',
+				'value' => 'account/wishlist',
+				'keyword' => 'wishlist'
+			],
+			'order' => [
+				'label' => 'text_seo_order',
+				'key' => 'route',
+				'value' => 'account/order',
+				'keyword' => 'order'
+			],
+			'download' => [
+				'label' => 'text_seo_download',
+				'key' => 'route',
+				'value' => 'account/download',
+				'keyword' => 'download'
+			],
+			'newsletter' => [
+				'label' => 'text_seo_newsletter',
+				'key' => 'route',
+				'value' => 'account/newsletter',
+				'keyword' => 'newsletter'
+			],
+			'returns' => [
+				'label' => 'text_seo_returns',
+				'key' => 'route',
+				'value' => 'account/returns',
+				'keyword' => 'returns'
+			],
+			'transaction' => [
+				'label' => 'text_seo_transaction',
+				'key' => 'route',
+				'value' => 'account/transaction',
+				'keyword' => 'transaction'
+			],
+			'reward' => [
+				'label' => 'text_seo_reward',
+				'key' => 'route',
+				'value' => 'account/reward',
+				'keyword' => 'reward'
+			],
+			'subscription' => [
+				'label' => 'text_seo_subscription',
+				'key' => 'route',
+				'value' => 'account/subscription',
+				'keyword' => 'subscription'
+			],
+			'cart' => [
+				'label' => 'text_seo_cart',
+				'key' => 'route',
+				'value' => 'checkout/cart',
+				'keyword' => 'cart'
+			],
+			'checkout' => [
+				'label' => 'text_seo_checkout',
+				'key' => 'route',
+				'value' => 'checkout/checkout',
+				'keyword' => 'checkout'
+			],
+			'search' => [
+				'label' => 'text_seo_search',
+				'key' => 'route',
+				'value' => 'product/search',
+				'keyword' => 'search'
+			],
+			'compare' => [
+				'label' => 'text_seo_compare',
+				'key' => 'route',
+				'value' => 'product/compare',
+				'keyword' => 'compare'
+			],
+			'manufacturer' => [
+				'label' => 'text_seo_manufacturer',
+				'key' => 'route',
+				'value' => 'product/manufacturer',
+				'keyword' => 'brands'
+			],
+			'manufacturer_info' => [
+				'label' => 'text_seo_manufacturer_info',
+				'key' => 'route',
+				'value' => 'product/manufacturer.info',
+				'keyword' => 'brand'
+			],
+			'special' => [
+				'label' => 'text_seo_special',
+				'key' => 'route',
+				'value' => 'product/special',
+				'keyword' => 'special'
+			],
+			'contact' => [
+				'label' => 'text_seo_contact',
+				'key' => 'route',
+				'value' => 'information/contact',
+				'keyword' => 'contact'
+			],
+			'sitemap' => [
+				'label' => 'text_seo_sitemap',
+				'key' => 'route',
+				'value' => 'information/sitemap',
+				'keyword' => 'sitemap'
+			],
+			'blog' => [
+				'label' => 'text_seo_blog',
+				'key' => 'route',
+				'value' => 'cms/blog',
+				'keyword' => 'blog'
+			],
+			'blog_info' => [
+				'label' => 'text_seo_blog_info',
+				'key' => 'route',
+				'value' => 'cms/blog.info',
+				'keyword' => 'article'
+			]
+		];
+	}
+
+	/**
+	 * @return array{rows: array<int, array<string, mixed>>, error: string, multi_store: bool}
+	 */
+	private function seoView(): array
+	{
+		$language_id = $this->russianLanguageId();
+
+		if (!$language_id) {
+			return [
+				'rows' => [],
+				'error' => $this->language->get('error_seo_language'),
+				'multi_store' => false
+			];
+		}
+
+		$rows = [];
+		$stores = [];
+
+		foreach ($this->seoPages() as $code => $page) {
+			foreach ($this->seoTargets($page) as $target) {
+				$store_id = $target['store_id'];
+				$stores[$store_id] = true;
+
+				$rows[] = [
+					'id' => $code . ':' . $store_id,
+					'label' => $this->language->get($page['label']),
+					'key' => $page['key'],
+					'value' => $page['value'],
+					'store_id' => $store_id,
+					'store' => $this->seoStoreName($store_id),
+					'current' => $this->russianSeoKeyword($page['key'], $page['value'], $store_id, $language_id),
+					'keyword' => $target['keyword']
+				];
+			}
+		}
+
+		return [
+			'rows' => $rows,
+			'error' => '',
+			'multi_store' => count($stores) > 1
+		];
+	}
+
+	/**
+	 * @param array{label: string, key: string, value: string, keyword: string} $page
+	 *
+	 * @return array<int, array{store_id: int, keyword: string, sort_order: int}>
+	 */
+	private function seoTargets(array $page): array
+	{
+		$this->load->model('localisation/language');
+
+		$language_info = $this->model_localisation_language->getLanguageByCode('en-gb');
+		$targets = [];
+		$install = $this->englishInstallKeywords();
+
+		if ($language_info) {
+			$query = $this->db->query("SELECT `store_id`, `keyword`, `sort_order` FROM `" . DB_PREFIX . "seo_url` WHERE `language_id` = '" . (int)$language_info['language_id'] . "' AND `key` = '" . $this->db->escape($page['key']) . "' AND `value` = '" . $this->db->escape($page['value']) . "' ORDER BY `store_id` ASC, `seo_url_id` ASC");
+
+			foreach ($query->rows as $row) {
+				$store_id = (int)$row['store_id'];
+
+				if (isset($targets[$store_id])) {
+					continue;
+				}
+
+				$keyword = trim((string)$row['keyword']);
+
+				if ($keyword === '') {
+					$keyword = $install[$page['value']][$store_id] ?? '';
+				}
+
+				$targets[$store_id] = [
+					'store_id' => $store_id,
+					'keyword' => $keyword !== '' ? $keyword : $page['keyword'],
+					'sort_order' => (int)$row['sort_order']
+				];
+			}
+		}
+
+		if (!isset($targets[0])) {
+			$keyword = $install[$page['value']][0] ?? '';
+
+			$targets[0] = [
+				'store_id' => 0,
+				'keyword' => $keyword !== '' ? $keyword : $page['keyword'],
+				'sort_order' => 0
+			];
+		}
+
+		ksort($targets);
+
+		return $targets;
+	}
+
+	/**
+	 * @return array<string, array<int, string>>
+	 */
+	private function englishInstallKeywords(): array
+	{
+		static $map = null;
+
+		if ($map !== null) {
+			return $map;
+		}
+
+		$map = [];
+		$path = DIR_OPENCART . 'install/opencart-en-gb.sql';
+
+		if (!is_file($path)) {
+			return $map;
+		}
+
+		$sql = file_get_contents($path);
+
+		if (!is_string($sql) || $sql === '') {
+			return $map;
+		}
+
+		$pattern = '/\\(\\s*(\\d+)\\s*,\\s*\\d+\\s*,\\s*' . "'route'" . '\\s*,\\s*' . "'([^']*)'" . '\\s*,\\s*' . "'([^']*)'/";
+
+		if (preg_match_all($pattern, $sql, $matches, PREG_SET_ORDER)) {
+			foreach ($matches as $match) {
+				$store_id = (int)$match[1];
+				$value = str_replace("\\'", "'", $match[2]);
+				$keyword = str_replace("\\'", "'", $match[3]);
+
+				if ($keyword === '' || isset($map[$value][$store_id])) {
+					continue;
+				}
+
+				$map[$value][$store_id] = $keyword;
+			}
+		}
+
+		return $map;
+	}
+
+	/**
+	 * @param array<string, array{label: string, key: string, value: string, keyword: string}> $pages
+	 * @param array<mixed> $keywords
+	 *
+	 * @return array{error: string, token: string, key: string, value: string, store_id: int, keyword: string, sort_order: int}|null
+	 */
+	private function seoPlanItem(string $token, array $pages, array $keywords): ?array
+	{
+		$parts = explode(':', $token, 2);
+
+		if (count($parts) !== 2 || !isset($pages[$parts[0]]) || !preg_match('/^[0-9]+$/', $parts[1])) {
+			return null;
+		}
+
+		$page = $pages[$parts[0]];
+		$store_id = (int)$parts[1];
+		$targets = $this->seoTargets($page);
+
+		if (!isset($targets[$store_id])) {
+			return null;
+		}
+
+		$keyword = $this->clip((string)($keywords[$token] ?? ''), 64);
+
+		if ($keyword === '') {
+			return [
+				'error' => sprintf($this->language->get('error_seo_keyword_empty'), $page['value']),
+				'token' => $token,
+				'key' => $page['key'],
+				'value' => $page['value'],
+				'store_id' => $store_id,
+				'keyword' => '',
+				'sort_order' => 0
+			];
+		}
+
+		if (!$this->seoKeywordAllowed($keyword)) {
+			return [
+				'error' => sprintf($this->language->get('error_seo_keyword'), $keyword),
+				'token' => $token,
+				'key' => $page['key'],
+				'value' => $page['value'],
+				'store_id' => $store_id,
+				'keyword' => $keyword,
+				'sort_order' => 0
+			];
+		}
+
+		return [
+			'error' => '',
+			'token' => $token,
+			'key' => $page['key'],
+			'value' => $page['value'],
+			'store_id' => $store_id,
+			'keyword' => $keyword,
+			'sort_order' => $targets[$store_id]['sort_order']
+		];
+	}
+
+	private function seoKeywordAllowed(string $keyword): bool
+	{
+		if (!oc_validate_length($keyword, 1, 64) || !oc_validate_path($keyword)) {
+			return false;
+		}
+
+		foreach (explode('/', $keyword) as $part) {
+			if (!oc_validate_length($part, 1, 64) || !oc_validate_path($part)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function russianSeoKeyword(string $key, string $value, int $store_id, int $language_id): string
+	{
+		$query = $this->db->query("SELECT `keyword` FROM `" . DB_PREFIX . "seo_url` WHERE `key` = '" . $this->db->escape($key) . "' AND `value` = '" . $this->db->escape($value) . "' AND `store_id` = '" . (int)$store_id . "' AND `language_id` = '" . (int)$language_id . "' ORDER BY `seo_url_id` ASC LIMIT 1");
+
+		return $query->num_rows ? (string)$query->row['keyword'] : '';
+	}
+
+	private function seoStoreName(int $store_id): string
+	{
+		if ($store_id === 0) {
+			return $this->language->get('text_seo_store_default');
+		}
+
+		$query = $this->db->query("SELECT `name` FROM `" . DB_PREFIX . "store` WHERE `store_id` = '" . (int)$store_id . "' LIMIT 1");
+
+		return $query->num_rows ? (string)$query->row['name'] : (string)$store_id;
 	}
 
 	/**

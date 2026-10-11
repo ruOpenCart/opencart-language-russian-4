@@ -1,12 +1,15 @@
 <?php
 /**
- * Собирает ocn_language_russian.ocmod.zip.
+ * Собирает два архива в dist/:
+ * ocn_language_russian.ocmod.zip — установка в уже установленный магазин;
+ * ocn_language_russian.install.zip — файлы поверх дистрибутива до /install/.
  * Каркас берётся из этого репозитория, фразы — из ветки OpenCart через git archive
- * (рабочая ветка форка не переключается).
+ * (рабочая ветка форка не переключается). SQL и язык мастера для второго архива
+ * читаются из рабочего дерева этой ветки.
  *
  * php ocn/language/build.php [версия] [--version=версия] [--copy] [--tag=тег]
  * Без версии читается константа VERSION ветки OPENCART_BRANCH.
- * Без --copy и --tag меняется только zip в dist/. --tag подразумевает --copy.
+ * Без --copy и --tag меняются только два zip в dist/. --tag подразумевает --copy.
  * Справка: php ocn/language/build.php --help
  */
 
@@ -148,11 +151,16 @@ if (is_file($zipPath)) {
 writeZip($stagingDir, $zipPath);
 verifyZip($zipPath, $repo, $branch, $packageRoot, $version);
 
+$installZipPath = $distDir . DIRECTORY_SEPARATOR . 'ocn_language_russian.install.zip';
+$worktree = branchWorktree($repo, $branch);
+writeInstallZip($stagingDir, $buildRoot, $worktree, $installZipPath, $zipPath);
+
 fwrite(STDOUT, 'Версия OpenCart: ' . $version . PHP_EOL);
 fwrite(STDOUT, 'Файлов каркаса: ' . $skeletonCount . PHP_EOL);
 fwrite(STDOUT, 'Файлов фраз: ' . $phraseStats['copied'] . PHP_EOL);
 fwrite(STDOUT, 'Пропущено: ' . $phraseStats['skipped'] . PHP_EOL);
-fwrite(STDOUT, 'Архив: ' . $zipPath . PHP_EOL);
+fwrite(STDOUT, 'Архив для установленного магазина: ' . $zipPath . PHP_EOL);
+fwrite(STDOUT, 'Архив для установки с нуля: ' . $installZipPath . PHP_EOL);
 
 if ($packageGit !== null) {
 	publishPackage($packageGit, $repo, $packageRoot, $stagingDir, $version, $tag, $zipPath);
@@ -297,7 +305,9 @@ function buildUsage(): string {
 		'  php ocn/language/build.php 4.1.0.4 --tag=4.1.0.4',
 		'  php ocn/language/build.php 4.1.0.4 --tag 4.1.0.4',
 		'Без версии читается константа VERSION из upload/index.php ветки OPENCART_BRANCH.',
-		'Без --copy и --tag собирается только zip в dist/, дерево пакета не меняется.',
+		'Без --copy и --tag в dist/ собираются два zip, дерево пакета не меняется.',
+		'ocn_language_russian.ocmod.zip ставят в уже установленный магазин через установщик расширений.',
+		'ocn_language_russian.install.zip распаковывают поверх дистрибутива OpenCart до запуска /install/ и в мастере выбирают русский.',
 		'--copy кладёт ru-ru в ocn_language_russian.ocmod и обновляет version в install.json и composer.json, без коммита.',
 		'--tag подразумевает --copy, затем коммит и аннотированный тег. Zip в git не добавляется, если его там ещё нет. Push не выполняется.',
 	]);
@@ -1015,6 +1025,149 @@ function writeZip(string $stagingDir, string $zipPath): void {
 	$builder->save($zipPath);
 }
 
+function branchWorktree(string $repo, string $branch): string {
+	$output = runGit($repo, ['worktree', 'list', '--porcelain']);
+	$current = '';
+	$found = '';
+
+	foreach (preg_split("/\r\n|\n|\r/", $output) as $line) {
+		if (str_starts_with($line, 'worktree ')) {
+			$current = substr($line, strlen('worktree '));
+		}
+
+		if ($line === 'branch refs/heads/' . $branch) {
+			$found = $current;
+		}
+	}
+
+	if ($found === '') {
+		fail('Ветка ' . $branch . ' не открыта в рабочем дереве. opencart-ru-ru.sql оттуда не прочитан, ветка не переключалась.');
+	}
+
+	$real = realpath($found);
+
+	if ($real === false) {
+		fail('Рабочее дерево ветки не найдено: ' . $found);
+	}
+
+	return $real;
+}
+
+function writeInstallZip(string $ocmodStaging, string $buildRoot, string $worktree, string $zipPath, string $ocmodZipPath): void {
+	$staging = $buildRoot . DIRECTORY_SEPARATOR . 'staging-install';
+	assertInside(dirname($buildRoot), $staging);
+
+	if (is_dir($staging)) {
+		removeTree($staging);
+	}
+
+	if (!mkdir($staging, 0777, true) && !is_dir($staging)) {
+		fail('Не удалось создать ' . $staging);
+	}
+
+	copyTreeInto($ocmodStaging, $staging, 'upload/extension/ocn_language_russian');
+
+	$languageDir = $worktree . DIRECTORY_SEPARATOR . 'upload' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'language' . DIRECTORY_SEPARATOR . 'ru-ru';
+	$sqlPath = $worktree . DIRECTORY_SEPARATOR . 'upload' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'opencart-ru-ru.sql';
+
+	if (!is_dir($languageDir)) {
+		fail('В рабочем дереве нет языка мастера: ' . $languageDir);
+	}
+
+	if (!is_file($sqlPath)) {
+		fail('В рабочем дереве нет ' . $sqlPath);
+	}
+
+	copyTreeInto($languageDir, $staging, 'upload/install/language/ru-ru');
+	copyInto($staging, 'upload/install/opencart-ru-ru.sql', $sqlPath);
+
+	if (is_file($zipPath)) {
+		unlink($zipPath);
+	}
+
+	writeZip($staging, $zipPath);
+	verifyInstallZip($zipPath, $sqlPath, $ocmodZipPath);
+}
+
+function copyTreeInto(string $source, string $destRoot, string $destPrefix): void {
+	$iterator = new RecursiveIteratorIterator(
+		new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS)
+	);
+	$copied = 0;
+
+	foreach ($iterator as $item) {
+		if (!$item->isFile()) {
+			continue;
+		}
+
+		$relative = str_replace('\\', '/', $destPrefix) . '/' . relativeTo($source, $item->getPathname());
+		copyInto($destRoot, $relative, $item->getPathname());
+		$copied++;
+	}
+
+	if ($copied === 0) {
+		fail('Нечего копировать из ' . $source);
+	}
+}
+
+function verifyInstallZip(string $zipPath, string $sqlPath, string $ocmodZipPath): void {
+	$required = [
+		'upload/install/opencart-ru-ru.sql',
+		'upload/install/language/ru-ru/default.php',
+		'upload/install/language/ru-ru/install/step_1.php',
+		'upload/extension/ocn_language_russian/install.json',
+		'upload/extension/ocn_language_russian/admin/language/ru-ru/catalog/product.php',
+		'upload/extension/ocn_language_russian/catalog/language/ru-ru/default.php',
+		'upload/extension/ocn_language_russian/catalog/language/ru-ru/ru-ru.png',
+	];
+	$entries = zipEntries($zipPath);
+
+	foreach ($required as $name) {
+		if (!in_array($name, $entries, true)) {
+			fail('В архиве установки с нуля нет ' . $name);
+		}
+	}
+
+	foreach ($entries as $name) {
+		if (!str_starts_with($name, 'upload/')) {
+			fail('В архиве установки с нуля путь должен начинаться с upload/: ' . $name);
+		}
+	}
+
+	$sql = zipRead($zipPath, 'upload/install/opencart-ru-ru.sql');
+	$fromTree = file_get_contents($sqlPath);
+
+	if ($fromTree === false || $sql !== $fromTree) {
+		fail('opencart-ru-ru.sql в архиве не совпадает с рабочим деревом ветки');
+	}
+
+	foreach ([
+		"'Русский'",
+		"'ru-ru'",
+		"'ru-ru,ru'",
+		"'ocn_language_russian'",
+		"'Российская Федерация'",
+		"'config_language_catalog', 'en-gb'",
+	] as $needle) {
+		if (!str_contains($sql, $needle)) {
+			fail('В opencart-ru-ru.sql архива нет ' . $needle);
+		}
+	}
+
+	$step = zipRead($zipPath, 'upload/install/language/ru-ru/install/step_1.php');
+
+	if (!preg_match('/\p{Cyrillic}/u', $step)) {
+		fail('Язык мастера в архиве не на русском');
+	}
+
+	$productFromOcmod = zipRead($ocmodZipPath, 'admin/language/ru-ru/catalog/product.php');
+	$productFromInstall = zipRead($zipPath, 'upload/extension/ocn_language_russian/admin/language/ru-ru/catalog/product.php');
+
+	if ($productFromInstall !== $productFromOcmod) {
+		fail('Фразы товара в архиве установки с нуля не совпадают с ocmod-архивом');
+	}
+}
+
 function verifyZip(string $zipPath, string $repo, string $branch, string $packageRoot, string $version): void {
 	$required = [
 		'install.json',
@@ -1036,6 +1189,10 @@ function verifyZip(string $zipPath, string $repo, string $branch, string $packag
 	foreach ($entries as $name) {
 		if (str_starts_with($name, 'upload/') || $name === 'upload') {
 			fail('В корне zip не должно быть upload/: ' . $name);
+		}
+
+		if (basename($name) === 'opencart-ru-ru.sql') {
+			fail('В архиве для установленного магазина не должно быть opencart-ru-ru.sql');
 		}
 
 		if (preg_match('#(^|/)language/ru/#', $name)) {

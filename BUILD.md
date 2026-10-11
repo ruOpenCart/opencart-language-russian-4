@@ -2,7 +2,17 @@
 
 `build.php` в корне этого репозитория собирает пакет русского языка для OpenCart 4. Каркас расширения — каталог `ocn_language_russian.ocmod` рядом со скриптом. Фразы читаются из ветки `lang-v4` форка OpenCart через `git archive`: рабочая ветка форка при этом не переключается. Имя ветки задаёт `OPENCART_BRANCH`.
 
-Готовый архив появляется в `dist/ocn_language_russian.ocmod.zip`. Каталоги `dist/` и `build/` в git не попадают.
+Обычная сборка кладёт в `dist/` два архива. Каталоги `dist/` и `build/` в git не попадают.
+
+## Два архива
+
+`dist/ocn_language_russian.ocmod.zip` — для уже установленного магазина. Его ставят через установщик расширений. Состав этого архива прежний: в корне `install.json` и файлы расширения, без каталога `upload/`.
+
+`dist/ocn_language_russian.install.zip` — для установки OpenCart с нуля. Его распаковывают поверх дистрибутива до запуска `/install/` и в мастере выбирают русский. Тогда установщик читает `upload/install/opencart-ru-ru.sql` и `upload/install/language/ru-ru/`.
+
+Французский язык лежит в ядре: у записи в `oc_language` поле `extension` пустое, фразы лежат в `admin/language/fr-fr` и `catalog/language/fr-fr`. Русификатор хранит фразы внутри расширения. В дампе `opencart-ru-ru.sql` у единственного языка `extension` = `ocn_language_russian`, а второй архив кладёт те же файлы фраз в `upload/extension/ocn_language_russian/`. После установки загрузчик языка (`catalog/controller/startup/language.php` и `admin/controller/startup/language.php`) добавляет этот каталог и читает фразы оттуда. Пустое `extension` оставило бы витрину и админку без русских фраз.
+
+SQL и язык мастера для второго архива берутся из рабочего дерева ветки `OPENCART_BRANCH`, а не из `git archive`: незакоммиченный `opencart-ru-ru.sql` тоже попадает в архив. Фразы расширения по-прежнему читаются через `git archive`, как в первом архиве. Ветка магазина не переключается.
 
 ## Запуск
 
@@ -33,7 +43,7 @@ php ocn/language/build.php 4.1.0.4 --copy
 
 `--copy` после сборки zip копирует свежие `ru-ru` из ветки `lang-v4` в `ocn_language_russian.ocmod/` так, как они лежат в архиве: `admin/language/ru-ru`, `catalog/language/ru-ru`, пути расширений — внутрь `language/ru-ru/extension/opencart`. Обновляются `install.json` (поле version) и `composer.json` (поле version, если оно есть). Коммит не создаётся. Zip остаётся в `dist/`.
 
-Без `--copy` и без `--tag` рабочее дерево репозитория не меняется, собирается только zip.
+Без `--copy` и без `--tag` рабочее дерево репозитория не меняется, собираются только два zip в `dist/`.
 
 ## Тег
 

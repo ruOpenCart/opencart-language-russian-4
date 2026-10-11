@@ -1147,7 +1147,9 @@ function verifyInstallZip(string $zipPath, string $sqlPath, string $ocmodZipPath
 		"'ru-ru,ru'",
 		"'ocn_language_russian'",
 		"'Российская Федерация'",
-		"'config_language_catalog', 'en-gb'",
+		"'config_language_catalog', 'ru-ru'",
+		"'config_language_admin', 'ru-ru'",
+		"('ocn_language_russian', 'language', 'russian')",
 	] as $needle) {
 		if (!str_contains($sql, $needle)) {
 			fail('В opencart-ru-ru.sql архива нет ' . $needle);

@@ -24,6 +24,21 @@ $_['text_value_currency'] = 'Russian Ruble';
 // Entry
 $_['entry_status']     = 'Status';
 $_['entry_version']    = 'Version';
+$_['button_english']   = 'Restore English';
+$_['button_english_descriptions'] = 'Restore English descriptions';
+$_['entry_english_import'] = 'Install SQL';
+$_['text_english_import'] = 'Import descriptions from the install SQL';
+$_['text_english_installed'] = 'English is already installed.';
+$_['text_english_adding'] = 'Restoring English';
+$_['text_english_descriptions'] = 'Restoring English descriptions';
+$_['text_english_created'] = 'Success: English has been added. Descriptions were not imported from the install SQL. The storefront and administration languages were not changed.';
+$_['text_english_success'] = 'Success: English has been added and its descriptions were loaded from opencart-en-gb.sql. The storefront and administration languages were not changed.';
+$_['text_english_descriptions_success'] = 'Success: English descriptions were replaced with data from opencart-en-gb.sql. Russian and the store language were not changed.';
+$_['text_restore_help'] = 'When the switch is on, texts are read from the install file opencart-en-gb.sql. The install folder must be in place. When it is off, only the English language is created and descriptions are not copied.';
+$_['error_english']    = 'Could not restore the English language.';
+$_['error_english_sql'] = 'install/opencart-en-gb.sql was not found. The install folder must be in place.';
+$_['error_english_id'] = 'English cannot be created: language_id 1 is already in use.';
+$_['error_english_import'] = 'Turn on “Import descriptions from the install SQL” to replace the English descriptions.';
 $_['text_repository']  = 'Repository';
 $_['text_forum']       = 'Forum';
 $_['text_site']        = 'Official site';
@@ -51,6 +66,7 @@ $_['error_translation_language'] = 'Language ru-ru was not found, so the directo
 $_['tab_status'] = 'Status';
 $_['tab_setting'] = 'Settings';
 $_['tab_translation'] = 'Localization';
+$_['tab_restore'] = 'Restore';
 
 // Translation
 $_['text_translation'] = 'Translate writes only the enabled rows. An empty name is skipped. en-gb descriptions are left unchanged.';

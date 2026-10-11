@@ -26,6 +26,7 @@ class Russian extends \Opencart\System\Engine\Controller
 		];
 
 		$data['save'] = $this->url->link('extension/ocn_language_russian/language/russian.save', 'user_token=' . $this->session->data['user_token']);
+		$data['english'] = $this->url->link('extension/ocn_language_russian/language/russian.english', 'user_token=' . $this->session->data['user_token']);
 		$data['translate'] = $this->url->link('extension/ocn_language_russian/language/russian.translate', 'user_token=' . $this->session->data['user_token']);
 		$data['check'] = $this->url->link('extension/ocn_language_russian/language/russian.check', 'user_token=' . $this->session->data['user_token']);
 		$data['compare'] = $this->url->link('extension/ocn_language_russian/language/russian.compare', 'user_token=' . $this->session->data['user_token']);
@@ -35,6 +36,10 @@ class Russian extends \Opencart\System\Engine\Controller
 		$data['language_russian_status'] = $this->config->get('language_russian_status');
 		$data['extension_version'] = $this->extensionVersion();
 		$data['extension_links'] = $this->extensionLinks();
+
+		$this->load->model('localisation/language');
+
+		$data['english_installed'] = (bool)$this->model_localisation_language->getLanguageByCode('en-gb');
 
 		$state = $this->presetFormState();
 
@@ -103,8 +108,6 @@ class Russian extends \Opencart\System\Engine\Controller
 		}
 
 		if (!$json) {
-			$this->load->model('setting/setting');
-
 			$setting = $this->request->post;
 			$setting['language_russian_preset'] = isset($this->presets()[$preset]) ? $preset : '';
 			$setting['language_russian_zone_id'] = $this->storedZoneId();
@@ -113,7 +116,7 @@ class Russian extends \Opencart\System\Engine\Controller
 				unset($setting['language_russian_default_' . $key]);
 			}
 
-			$this->model_setting_setting->editSetting('language_russian', $setting);
+			$this->saveLanguageSetting($setting);
 
 			foreach ($values as $key => $value) {
 				$this->writeConfigValue($key, $value);
@@ -124,6 +127,539 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		$this->response->addHeader('Content-Type: application/json');
 		$this->response->setOutput(json_encode($json));
+	}
+
+	public function english(): void
+	{
+		$this->load->language('extension/ocn_language_russian/language/russian');
+
+		$json = [];
+
+		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
+			$json['error'] = $this->language->get('error_permission');
+		}
+
+		$import = !empty($this->request->post['import']);
+		$sql = '';
+
+		if (!$json) {
+			$this->load->model('localisation/language');
+
+			$english = $this->model_localisation_language->getLanguageByCode('en-gb');
+
+			if ($english && !$import) {
+				$json['error'] = $this->language->get('error_english_import');
+			}
+		}
+
+		if (!$json && $import) {
+			$path = $this->englishInstallSqlPath();
+			$loaded = is_file($path) ? file_get_contents($path) : false;
+
+			if (!is_string($loaded) || $loaded === '') {
+				$json['error'] = $this->language->get('error_english_sql');
+			} else {
+				$sql = $loaded;
+			}
+		}
+
+		$locked = false;
+
+		if (!$json) {
+			$lock = $this->db->query("SELECT GET_LOCK('ocn_language_en_gb', 30) AS `locked`");
+			$locked = (int)($lock->row['locked'] ?? 0) === 1;
+
+			if (!$locked) {
+				$json['error'] = $this->language->get('error_english');
+			}
+		}
+
+		if (!$json) {
+			$started = false;
+
+			try {
+				$this->db->query('START TRANSACTION');
+				$started = true;
+
+				$english = $this->model_localisation_language->getLanguageByCode('en-gb');
+				$created = false;
+
+				if ($english) {
+					if (!$import) {
+						throw new \RuntimeException('import');
+					}
+
+					$language_id = (int)$english['language_id'];
+				} else {
+					$language_id = $this->createEnglishLanguage();
+					$created = true;
+				}
+
+				if ($import) {
+					$russian_id = $this->russianLanguageId();
+
+					if ($russian_id && $language_id === $russian_id) {
+						throw new \RuntimeException('russian');
+					}
+
+					$this->replaceEnglishDescriptions($sql, $language_id);
+				}
+
+				$this->db->query('COMMIT');
+				$started = false;
+				$this->clearEnglishCaches();
+
+				if ($created && !$import) {
+					$json['success'] = $this->language->get('text_english_created');
+				} elseif ($created) {
+					$json['success'] = $this->language->get('text_english_success');
+				} else {
+					$json['success'] = $this->language->get('text_english_descriptions_success');
+				}
+
+				$json['installed'] = true;
+				$json['created'] = $created;
+			} catch (\Throwable $exception) {
+				if ($started) {
+					try {
+						$this->db->query('ROLLBACK');
+					} catch (\Throwable $ignored) {
+					}
+				}
+
+				$code = $exception->getMessage();
+
+				if ($code === 'missing') {
+					$json['error'] = $this->language->get('error_english_sql');
+				} elseif ($code === 'taken') {
+					$json['error'] = $this->language->get('error_english_id');
+				} elseif ($code === 'import') {
+					$json['error'] = $this->language->get('error_english_import');
+				} else {
+					$json['error'] = $this->language->get('error_english');
+				}
+			} finally {
+				if ($locked) {
+					$this->db->query("SELECT RELEASE_LOCK('ocn_language_en_gb')");
+				}
+			}
+		}
+
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($json));
+	}
+
+	private function englishInstallSqlPath(): string
+	{
+		return DIR_OPENCART . 'install/opencart-en-gb.sql';
+	}
+
+	/**
+	 * Inserts English as language_id 1 with an empty extension.
+	 * addLanguage() is not used: it would copy the current language descriptions
+	 * and take the next autoincrement id. The install SQL is not read here.
+	 *
+	 * @throws \RuntimeException
+	 */
+	private function createEnglishLanguage(): int
+	{
+		$taken = $this->db->query("SELECT `code` FROM `" . DB_PREFIX . "language` WHERE `language_id` = '1' LIMIT 1");
+
+		if ($taken->num_rows) {
+			throw new \RuntimeException('taken');
+		}
+
+		$this->db->query("INSERT INTO `" . DB_PREFIX . "language` SET `language_id` = '1', `name` = 'English', `code` = 'en-gb', `locale` = 'en-gb,en', `extension` = '', `sort_order` = '1', `status` = '1'");
+
+		return 1;
+	}
+
+	/**
+	 * Replace description rows of the English language with language_id 1 from the install SQL.
+	 * Rows of any other language, including Russian language_id 2, stay as they are.
+	 *
+	 * @throws \RuntimeException
+	 */
+	private function replaceEnglishDescriptions(string $sql, int $language_id): void
+	{
+		if ($language_id < 1) {
+			throw new \RuntimeException('sql');
+		}
+
+		$grouped = [];
+
+		foreach ($this->sqlInserts($sql) as $insert) {
+			if ($insert['table'] === 'language' || !preg_match('/^[a-z0-9_]+$/', $insert['table'])) {
+				continue;
+			}
+
+			$lang_index = array_search('language_id', $insert['columns'], true);
+
+			if ($lang_index === false) {
+				continue;
+			}
+
+			$meta = $this->englishTableMeta($insert['table']);
+
+			if (!$meta['columns'] || !isset($meta['columns']['language_id'])) {
+				throw new \RuntimeException('sql');
+			}
+
+			$keep = [];
+
+			foreach ($insert['columns'] as $index => $column) {
+				if (!isset($meta['columns'][$column])) {
+					continue;
+				}
+
+				if (!$meta['language_in_primary'] && isset($meta['auto'][$column])) {
+					continue;
+				}
+
+				$keep[] = $index;
+			}
+
+			if (!in_array($lang_index, $keep, true)) {
+				throw new \RuntimeException('sql');
+			}
+
+			$columns = [];
+
+			foreach ($keep as $index) {
+				$columns[] = $insert['columns'][$index];
+			}
+
+			$signature = implode("\0", $columns);
+
+			if (!isset($grouped[$insert['table']][$signature])) {
+				$grouped[$insert['table']][$signature] = [
+					'columns' => $columns,
+					'rows' => []
+				];
+			}
+
+			foreach ($insert['rows'] as $row) {
+				if (count($row) !== count($insert['columns']) || trim((string)$row[$lang_index]) !== '1') {
+					if (count($row) !== count($insert['columns'])) {
+						throw new \RuntimeException('sql');
+					}
+
+					continue;
+				}
+
+				$values = [];
+
+				foreach ($keep as $index) {
+					$token = (string)$row[$index];
+
+					if ($index === $lang_index) {
+						$token = (string)$language_id;
+					}
+
+					if (!$this->sqlTokenAllowed($token)) {
+						throw new \RuntimeException('sql');
+					}
+
+					$values[] = $token;
+				}
+
+				$grouped[$insert['table']][$signature]['rows'][] = $values;
+			}
+		}
+
+		$written = false;
+
+		foreach ($grouped as $table => $signatures) {
+			$pending = [];
+
+			foreach ($signatures as $group) {
+				if ($group['rows']) {
+					$pending[] = $group;
+				}
+			}
+
+			if (!$pending) {
+				continue;
+			}
+
+			$this->db->query("DELETE FROM `" . DB_PREFIX . $table . "` WHERE `language_id` = '" . (int)$language_id . "'");
+
+			foreach ($pending as $group) {
+				$this->insertEnglishRows($table, $group['columns'], $group['rows']);
+			}
+
+			$written = true;
+		}
+
+		if (!$written) {
+			throw new \RuntimeException('sql');
+		}
+	}
+
+	/**
+	 * @param array<int, string> $columns
+	 * @param array<int, array<int, string>> $rows
+	 */
+	private function insertEnglishRows(string $table, array $columns, array $rows): void
+	{
+		foreach ($columns as $column) {
+			if (!preg_match('/^[a-z0-9_]+$/', $column)) {
+				throw new \RuntimeException('sql');
+			}
+		}
+
+		$column_sql = '`' . implode('`, `', $columns) . '`';
+		$chunk = [];
+		$size = 0;
+
+		foreach ($rows as $row) {
+			$tuple = '(' . implode(', ', $row) . ')';
+			$chunk[] = $tuple;
+			$size += strlen($tuple);
+
+			if (count($chunk) >= 40 || $size >= 200000) {
+				$this->db->query("INSERT INTO `" . DB_PREFIX . $table . "` (" . $column_sql . ") VALUES " . implode(",\n", $chunk));
+				$chunk = [];
+				$size = 0;
+			}
+		}
+
+		if ($chunk) {
+			$this->db->query("INSERT INTO `" . DB_PREFIX . $table . "` (" . $column_sql . ") VALUES " . implode(",\n", $chunk));
+		}
+	}
+
+	/**
+	 * @return array{columns: array<string, bool>, auto: array<string, bool>, language_in_primary: bool}
+	 */
+	private function englishTableMeta(string $table): array
+	{
+		static $cache = [];
+
+		if (isset($cache[$table])) {
+			return $cache[$table];
+		}
+
+		$name = DB_PREFIX . $table;
+		$columns = $this->db->query("SELECT `COLUMN_NAME` AS `name`, `EXTRA` AS `extra` FROM `information_schema`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = '" . $this->db->escape($name) . "'");
+		$primary = $this->db->query("SELECT `COLUMN_NAME` AS `name` FROM `information_schema`.`STATISTICS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = '" . $this->db->escape($name) . "' AND `INDEX_NAME` = 'PRIMARY'");
+
+		$meta = [
+			'columns' => [],
+			'auto' => [],
+			'language_in_primary' => false
+		];
+
+		foreach ($columns->rows as $column) {
+			$column_name = (string)$column['name'];
+			$meta['columns'][$column_name] = true;
+
+			if (stripos((string)$column['extra'], 'auto_increment') !== false) {
+				$meta['auto'][$column_name] = true;
+			}
+		}
+
+		foreach ($primary->rows as $column) {
+			if ((string)$column['name'] === 'language_id') {
+				$meta['language_in_primary'] = true;
+			}
+		}
+
+		$cache[$table] = $meta;
+
+		return $meta;
+	}
+
+	private function sqlTokenAllowed(string $token): bool
+	{
+		if ($token !== '' && $token[0] === "'") {
+			return str_ends_with($token, "'");
+		}
+
+		return $token === 'NULL' || (bool)preg_match('/^-?\d+(?:\.\d+)?$/', $token);
+	}
+
+	/**
+	 * @return array<int, array{table: string, columns: array<int, string>, rows: array<int, array<int, string>>}>
+	 */
+	private function sqlInserts(string $sql): array
+	{
+		$inserts = [];
+		$length = strlen($sql);
+		$offset = 0;
+
+		while (($start = strpos($sql, 'INSERT INTO `', $offset)) !== false) {
+			if (!preg_match('/\GINSERT INTO `oc_([a-z0-9_]+)` \(([^)]+)\)\s*VALUES\s*/A', $sql, $match, 0, $start)) {
+				$offset = $start + 12;
+				continue;
+			}
+
+			$columns = array_map(static function (string $column): string {
+				return trim($column, " `\t\r\n");
+			}, explode(',', $match[2]));
+			$pos = $start + strlen($match[0]);
+			$rows = [];
+
+			while ($pos < $length) {
+				while ($pos < $length && ctype_space($sql[$pos])) {
+					$pos++;
+				}
+
+				if ($pos >= $length || $sql[$pos] !== '(') {
+					break;
+				}
+
+				$pos++;
+				$values = [];
+
+				while ($pos < $length) {
+					while ($pos < $length && ctype_space($sql[$pos])) {
+						$pos++;
+					}
+
+					$token = $this->readSqlValue($sql, $pos);
+
+					if ($token === null) {
+						throw new \RuntimeException('sql');
+					}
+
+					$values[] = $token;
+
+					while ($pos < $length && ctype_space($sql[$pos])) {
+						$pos++;
+					}
+
+					if ($pos < $length && $sql[$pos] === ',') {
+						$pos++;
+						continue;
+					}
+
+					if ($pos < $length && $sql[$pos] === ')') {
+						$pos++;
+						break;
+					}
+
+					throw new \RuntimeException('sql');
+				}
+
+				if (count($values) !== count($columns)) {
+					throw new \RuntimeException('sql');
+				}
+
+				$rows[] = $values;
+
+				while ($pos < $length && ctype_space($sql[$pos])) {
+					$pos++;
+				}
+
+				if ($pos < $length && $sql[$pos] === ',') {
+					$pos++;
+					continue;
+				}
+
+				if ($pos < $length && $sql[$pos] === ';') {
+					$pos++;
+					break;
+				}
+
+				throw new \RuntimeException('sql');
+			}
+
+			$inserts[] = [
+				'table' => $match[1],
+				'columns' => $columns,
+				'rows' => $rows
+			];
+			$offset = $pos;
+		}
+
+		return $inserts;
+	}
+
+	private function readSqlValue(string $sql, int &$pos): ?string
+	{
+		$length = strlen($sql);
+
+		if ($pos >= $length) {
+			return null;
+		}
+
+		if ($sql[$pos] === "'") {
+			$start = $pos;
+			$pos++;
+
+			while ($pos < $length) {
+				if ($sql[$pos] === '\\') {
+					$pos += 2;
+					continue;
+				}
+
+				if ($sql[$pos] === "'") {
+					if (($sql[$pos + 1] ?? '') === "'") {
+						$pos += 2;
+						continue;
+					}
+
+					$pos++;
+
+					return substr($sql, $start, $pos - $start);
+				}
+
+				$pos++;
+			}
+
+			return null;
+		}
+
+		$start = $pos;
+		$depth = 0;
+
+		while ($pos < $length) {
+			$char = $sql[$pos];
+
+			if ($char === "'") {
+				if ($this->readSqlValue($sql, $pos) === null) {
+					return null;
+				}
+
+				continue;
+			}
+
+			if ($char === '(') {
+				$depth++;
+				$pos++;
+				continue;
+			}
+
+			if ($char === ')') {
+				if ($depth === 0) {
+					break;
+				}
+
+				$depth--;
+				$pos++;
+				continue;
+			}
+
+			if ($char === ',' && $depth === 0) {
+				break;
+			}
+
+			$pos++;
+		}
+
+		if ($pos === $start) {
+			return null;
+		}
+
+		return trim(substr($sql, $start, $pos - $start));
+	}
+
+	private function clearEnglishCaches(): void
+	{
+		foreach (['language', 'country', 'zone', 'length_class', 'weight_class', 'stock_status', 'order_status', 'return_status', 'return_action', 'return_reason', 'subscription_status', 'customer_group', 'category', 'product', 'information', 'manufacturer', 'option', 'banner', 'seo_url'] as $key) {
+			$this->cache->delete($key);
+		}
 	}
 
 	public function check(): void
@@ -2017,6 +2553,30 @@ class Russian extends \Opencart\System\Engine\Controller
 		}
 
 		return $meta;
+	}
+
+	/**
+	 * Same rows as Setting::editSetting(), without the model proxy.
+	 * editSetting() fires model/setting/setting/editSetting/after, and that event
+	 * refreshes rates from the currency engine on every call.
+	 *
+	 * @param array<string, mixed> $setting
+	 */
+	private function saveLanguageSetting(array $setting): void
+	{
+		$code = 'language_russian';
+
+		$this->db->query("DELETE FROM `" . DB_PREFIX . "setting` WHERE `store_id` = '0' AND `code` = '" . $this->db->escape($code) . "'");
+
+		foreach ($setting as $key => $value) {
+			if (!str_starts_with((string)$key, $code)) {
+				continue;
+			}
+
+			$stored = is_array($value) ? (string)json_encode($value) : (string)$value;
+
+			$this->db->query("INSERT INTO `" . DB_PREFIX . "setting` SET `store_id` = '0', `code` = '" . $this->db->escape($code) . "', `key` = '" . $this->db->escape((string)$key) . "', `value` = '" . $this->db->escape($stored) . "', `serialized` = '" . (int)is_array($value) . "'");
+		}
 	}
 
 	/**

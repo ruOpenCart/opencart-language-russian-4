@@ -4,7 +4,7 @@
     <div class="container-fluid">
       <div class="float-end">
         <button type="button" id="button-check-update" data-bs-toggle="tooltip" title="{{ button_check_update }}" aria-label="{{ button_check_update }}" class="btn btn-secondary"><i class="fas fa-sync-alt"></i></button>
-        <button type="submit" form="form-language" data-bs-toggle="tooltip" title="{{ button_save }}" class="btn btn-primary"><i class="fas fa-save"></i></button>
+        <button type="submit" id="button-save" form="form-language" data-bs-toggle="tooltip" title="{{ button_save }}" class="btn btn-primary"><i class="fas fa-save"></i></button>
         <a href="{{ back }}" data-bs-toggle="tooltip" title="{{ button_back }}" class="btn btn-light"><i class="fas fa-reply"></i></a></div>
       <h1>{{ heading_title }}</h1>
       <ol class="breadcrumb">
@@ -291,6 +291,104 @@ $('#input-preset').on('change', function() {
         $('#input-preset-zone').val('');
     } else if (presetZoneIds[code]) {
         $('#input-preset-zone').val(String(presetZoneIds[code]));
+    }
+});
+
+var languageSaving = false;
+
+function languageToolbar() {
+    return $('#content .page-header .float-end');
+}
+
+function languageSaveBusy(busy) {
+    var toolbar = languageToolbar();
+    var saveButton = $('#button-save');
+    var saveIcon = saveButton.find('i');
+
+    languageSaving = busy;
+
+    toolbar.find('button').each(function() {
+        var button = $(this);
+
+        if (busy) {
+            if (button.data('ocn-lock-was') === undefined) {
+                button.data('ocn-lock-was', button.prop('disabled'));
+            }
+
+            button.prop('disabled', true);
+            return;
+        }
+
+        if (button.data('ocn-checking')) {
+            button.prop('disabled', true);
+        } else if (button.data('ocn-lock-was') !== undefined) {
+            button.prop('disabled', button.data('ocn-lock-was'));
+        }
+
+        button.removeData('ocn-lock-was');
+    });
+
+    var link = toolbar.find('a.btn');
+
+    if (busy) {
+        link.addClass('disabled').attr('aria-disabled', 'true').attr('tabindex', '-1');
+        saveIcon.removeClass('fa-save').addClass('fa-circle-notch fa-spin');
+        saveButton.attr('aria-busy', 'true');
+
+        if (!$('#ocn-language-save-veil').length) {
+            var status = $('<div id="ocn-language-save-status" class="position-fixed top-50 start-50 translate-middle d-flex align-items-center gap-3 bg-white text-dark shadow-lg rounded-3 px-4 py-3" style="z-index:1060" role="status" aria-live="polite"></div>');
+
+            status.append('<i class="fas fa-circle-notch fa-spin fa-2x text-primary" aria-hidden="true"></i>');
+            status.append($('<span class="fs-5 fw-semibold"></span>').text({{ text_saving|json_encode|raw }}));
+            $('body').append('<div id="ocn-language-save-veil" class="modal-backdrop fade show"></div>').append(status);
+        }
+
+        return;
+    }
+
+    link.removeClass('disabled').removeAttr('aria-disabled').removeAttr('tabindex');
+    saveIcon.removeClass('fa-circle-notch fa-spin').addClass('fa-save');
+    saveButton.removeAttr('aria-busy');
+    $('#ocn-language-save-veil, #ocn-language-save-status').remove();
+}
+
+$('#form-language').on('submit', function(e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (languageSaving) {
+        return;
+    }
+
+    var form = $(this);
+
+    languageSaveBusy(true);
+
+    $.ajax({
+        url: form.attr('action').replaceAll('&amp;', '&'),
+        type: 'post',
+        data: form.serialize(),
+        dataType: 'json',
+        complete: function() {
+            languageSaveBusy(false);
+        },
+        success: function(json) {
+            $('.alert-dismissible').remove();
+
+            if (json['error']) {
+                $('#alert').prepend('<div class="alert alert-danger alert-dismissible"><i class="fa-solid fa-circle-exclamation"></i> ' + json['error'] + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+            }
+
+            if (json['success']) {
+                $('#alert').prepend('<div class="alert alert-success alert-dismissible"><i class="fa-solid fa-circle-check"></i> ' + json['success'] + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+            }
+        }
+    });
+});
+
+languageToolbar().on('click', 'a.btn', function(e) {
+    if (languageSaving || $(this).hasClass('disabled')) {
+        e.preventDefault();
     }
 });
 
@@ -598,6 +696,7 @@ function checkLanguageUpdate() {
 
     var icon = button.find('i');
 
+    button.data('ocn-checking', 1);
     button.prop('disabled', true);
     icon.removeClass('fa-sync-alt').addClass('fa-circle-notch fa-spin');
     $('#alert-language-update').remove();
@@ -606,7 +705,14 @@ function checkLanguageUpdate() {
         url: '{{ check }}'.replaceAll('&amp;', '&'),
         dataType: 'json',
         complete: function() {
-            button.prop('disabled', false);
+            button.removeData('ocn-checking');
+
+            if (languageSaving) {
+                button.data('ocn-lock-was', false);
+            } else {
+                button.prop('disabled', false);
+            }
+
             icon.removeClass('fa-circle-notch fa-spin').addClass('fa-sync-alt');
         },
         success: function(json) {

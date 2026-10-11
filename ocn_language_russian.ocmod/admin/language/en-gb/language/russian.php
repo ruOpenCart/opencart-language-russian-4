@@ -5,6 +5,7 @@ $_['heading_title']    = 'Russian Language';
 // Text
 $_['text_extension']   = 'Extensions';
 $_['text_success']     = 'Success: You have modified Russian language!';
+$_['text_saving']      = 'Saving…';
 $_['text_edit']        = 'Edit Russian Language';
 $_['text_default']     = 'Set as default';
 $_['text_preset_none'] = '— none —';

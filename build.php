@@ -448,7 +448,7 @@ function packageGitRoot(string $packageDir): string {
 }
 
 function assertPackageClean(string $packageGit): void {
-	$status = runGit($packageGit, ['status', '--porcelain']);
+	$status = runPackageGit($packageGit,['status', '--porcelain']);
 
 	if (trim($status) !== '') {
 		fail("Репозиторий пакета содержит посторонние изменения. Сборка с --tag остановлена, файлы не перезаписаны:\n" . rtrim($status));
@@ -481,7 +481,7 @@ function publishPackage(string $packageGit, string $forkRepo, string $packageRoo
 		assertPackageClean($packageGit);
 	}
 
-	$top = realpath(trim(runGit($packageGit, ['rev-parse', '--show-toplevel'])));
+	$top = realpath(trim(runPackageGit($packageGit,['rev-parse', '--show-toplevel'])));
 	$top = $top === false ? '' : str_replace('\\', '/', $top);
 
 	if ($top === '' || strtolower($top) !== strtolower($packageGit)) {
@@ -518,9 +518,9 @@ function publishPackage(string $packageGit, string $forkRepo, string $packageRoo
 		$add[] = $relativeZip;
 	}
 
-	runGit($packageGit, $add);
+	runPackageGit($packageGit,$add);
 
-	$staged = runGit($packageGit, ['diff', '--cached', '--name-only', '-z']);
+	$staged = runPackageGit($packageGit,['diff', '--cached', '--name-only', '-z']);
 
 	foreach (explode("\0", $staged) as $path) {
 		if ($path === '') {
@@ -530,19 +530,19 @@ function publishPackage(string $packageGit, string $forkRepo, string $packageRoo
 		$normalized = str_replace('\\', '/', $path);
 
 		if (basename($normalized) === '.env') {
-			runGit($packageGit, ['reset', '-q']);
+			runPackageGit($packageGit,['reset', '-q']);
 			fail('Отказ: в коммит пакета попал бы .env. Индекс сброшен, коммит не создан.');
 		}
 	}
 
-	$status = runGit($packageGit, ['status', '--porcelain']);
+	$status = runPackageGit($packageGit,['status', '--porcelain']);
 
 	if (trim($status) === '') {
 		fail('В репозитории пакета нет изменений для коммита. Тег не создан.');
 	}
 
-	runGit($packageGit, ['commit', '-m', $version]);
-	runGit($packageGit, ['tag', '-a', $tag, '-m', $version]);
+	runPackageGit($packageGit,['commit', '-m', $version]);
+	runPackageGit($packageGit,['tag', '-a', $tag, '-m', $version]);
 
 	fwrite(STDOUT, 'Коммит пакета: ' . $version . PHP_EOL);
 	fwrite(STDOUT, 'Тег пакета: ' . $tag . PHP_EOL);
@@ -553,7 +553,7 @@ function publishPackage(string $packageGit, string $forkRepo, string $packageRoo
 }
 
 function trackedLanguageZips(string $packageGit): array {
-	$listed = runGit($packageGit, ['ls-files', '-z']);
+	$listed = runPackageGit($packageGit,['ls-files', '-z']);
 	$paths = [];
 
 	foreach (explode("\0", $listed) as $path) {
@@ -673,8 +673,27 @@ function mirrorTree(string $source, string $dest): void {
 	}
 }
 
+/**
+ * Git of the OpenCart fork. core.autocrlf=false keeps git archive and git show
+ * from converting LF to CRLF in the phrases that go into the zip.
+ */
 function runGit(string $repo, array $args): string {
-	$result = runCommand(array_merge(['git', '-C', $repo, '-c', 'core.autocrlf=false'], $args), $repo);
+	return gitOutput(['git', '-C', $repo, '-c', 'core.autocrlf=false'], $repo, $args);
+}
+
+/**
+ * Git of the package repository, with the user's own core.autocrlf. Its
+ * working tree was checked out with that setting, so status, add and commit
+ * must see it the same way. With core.autocrlf=false forced, a file checked
+ * out as CRLF over an LF blob was committed as CRLF: a whole-file diff that
+ * changed only line endings.
+ */
+function runPackageGit(string $repo, array $args): string {
+	return gitOutput(['git', '-C', $repo], $repo, $args);
+}
+
+function gitOutput(array $git, string $repo, array $args): string {
+	$result = runCommand(array_merge($git, $args), $repo);
 
 	if ($result['code'] !== 0) {
 		fail('git завершился с кодом ' . $result['code'] . ': git ' . implode(' ', $args) . "\n" . trim($result['stderr']));
@@ -684,25 +703,37 @@ function runGit(string $repo, array $args): string {
 }
 
 function runCommand(array $command, ?string $cwd = null): array {
+	// stderr goes to a file, not a pipe: reading stdout to the end while the
+	// child fills the stderr pipe (git add prints a CRLF warning per file)
+	// blocks both processes. stream_select() does not work on Windows pipes.
+	$stderrFile = tempnam(sys_get_temp_dir(), 'ocn');
+
+	if ($stderrFile === false) {
+		fail('Не удалось создать временный файл для stderr.');
+	}
+
 	$descriptors = [
 		0 => ['pipe', 'r'],
 		1 => ['pipe', 'w'],
-		2 => ['pipe', 'w'],
+		2 => ['file', $stderrFile, 'w'],
 	];
 	$process = proc_open($command, $descriptors, $pipes, $cwd);
 
 	if (!is_resource($process)) {
+		@unlink($stderrFile);
 		fail('Не удалось запустить: ' . implode(' ', $command));
 	}
 
 	fclose($pipes[0]);
 	$stdout = stream_get_contents($pipes[1]);
-	$stderr = stream_get_contents($pipes[2]);
 	fclose($pipes[1]);
-	fclose($pipes[2]);
+
+	$code = proc_close($process);
+	$stderr = file_get_contents($stderrFile);
+	@unlink($stderrFile);
 
 	return [
-		'code'   => proc_close($process),
+		'code'   => $code,
 		'stdout' => $stdout === false ? '' : $stdout,
 		'stderr' => $stderr === false ? '' : $stderr,
 	];

@@ -2,9 +2,15 @@
 namespace Opencart\Admin\Controller\Extension\OcnLanguageRussian\Language;
 class Russian extends \Opencart\System\Engine\Controller
 {
+	private const TRANSLATION_EVENT = 'ocn_language_russian_translation';
+
 	public function index(): void
 	{
 		$this->load->language('extension/ocn_language_russian/language/russian');
+
+		if ($this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
+			$this->addTranslationEvent();
+		}
 
 		$this->document->setTitle($this->language->get('heading_title'));
 
@@ -779,6 +785,8 @@ class Russian extends \Opencart\System\Engine\Controller
 			if ($written['error'] !== '') {
 				$json['error'] = $written['error'];
 			} else {
+				$this->addTranslationEvent();
+
 				$json['success'] = sprintf($this->language->get('text_upgrade_success'), (string)count($diff['changed']), (string)count($diff['added']), (string)count($diff['removed']));
 				$json['version'] = $this->extensionVersion();
 			}
@@ -1007,12 +1015,18 @@ class Russian extends \Opencart\System\Engine\Controller
 			}
 
 			$this->fillRussianMeta($language_id);
+
+			$this->addTranslationEvent();
 		}
 	}
 
 	public function uninstall(): void
 	{
 		if ($this->user->hasPermission('modify', 'extension/language')) {
+			$this->load->model('setting/event');
+
+			$this->model_setting_event->deleteEventByCode(self::TRANSLATION_EVENT);
+
 			$this->load->model('localisation/language');
 
 			$language_info = $this->model_localisation_language->getLanguageByCode('ru-ru');
@@ -1021,6 +1035,30 @@ class Russian extends \Opencart\System\Engine\Controller
 				$this->model_localisation_language->deleteLanguage($language_info['language_id']);
 			}
 		}
+	}
+
+	/**
+	 * Registers the storefront event that applies Language Editor overrides
+	 * saved for extension/ocn_language_russian/<route>. Idempotent: also runs
+	 * on the settings page and after an update, so stores that installed an
+	 * older package get the event without reinstalling.
+	 */
+	private function addTranslationEvent(): void
+	{
+		$this->load->model('setting/event');
+
+		if ($this->model_setting_event->getEventByCode(self::TRANSLATION_EVENT)) {
+			return;
+		}
+
+		$this->model_setting_event->addEvent([
+			'code'        => self::TRANSLATION_EVENT,
+			'description' => 'Russian language: apply Language Editor overrides to extension phrases',
+			'trigger'     => 'catalog/language/*/after',
+			'action'      => 'extension/ocn_language_russian/event/translation',
+			'status'      => 1,
+			'sort_order'  => 10
+		]);
 	}
 
 	/**

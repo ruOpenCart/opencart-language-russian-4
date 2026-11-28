@@ -2,16 +2,25 @@
 namespace Opencart\Admin\Controller\Extension\OcnLanguageRussian\Language;
 class Russian extends \Opencart\System\Engine\Controller
 {
-	private const TRANSLATION_EVENT = 'ocn_language_russian_translation';
-
 	private const EDITOR_SETTING = 'language_russian_editor_route';
 
 	/**
-	 * Admin events behind the "Language Editor routes" switch.
+	 * Events behind the Language Editor switch on the Fixes tab. Off by default:
+	 * without them the package behaves as before and adds no queries.
+	 *
+	 * The storefront event applies overrides saved under
+	 * extension/ocn_language_russian/<route> (records made by the stock editor
+	 * or before the switch). The admin events make the editor list Russian
+	 * phrases under storefront routes, so new records fit oc_translation.route
+	 * and the core event applies them.
 	 *
 	 * @var array<string, array{trigger: string, action: string}>
 	 */
 	private const EDITOR_EVENTS = [
+		'ocn_language_russian_translation' => [
+			'trigger' => 'catalog/language/*/after',
+			'action' => 'extension/ocn_language_russian/event/translation'
+		],
 		'ocn_language_russian_editor_path' => [
 			'trigger' => 'admin/controller/design/translation.path/after',
 			'action' => 'extension/ocn_language_russian/event/translation.path'
@@ -32,6 +41,14 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if ($this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$this->syncEvents();
+
+			$this->load->model('localisation/language');
+
+			$language_info = $this->model_localisation_language->getLanguageByCode('ru-ru');
+
+			if ($language_info) {
+				$this->bindLanguageExtension($language_info);
+			}
 		}
 
 		$this->document->setTitle($this->language->get('heading_title'));
@@ -1041,7 +1058,7 @@ class Russian extends \Opencart\System\Engine\Controller
 			} else {
 				$language_id = (int)$language_info['language_id'];
 
-				$this->model_localisation_language->editLanguage($language_id, $language_info + ['extension' => 'ocn_language_russian']);
+				$this->bindLanguageExtension($language_info);
 			}
 
 			$this->fillRussianMeta($language_id);
@@ -1054,8 +1071,6 @@ class Russian extends \Opencart\System\Engine\Controller
 	{
 		if ($this->user->hasPermission('modify', 'extension/language')) {
 			$this->load->model('setting/event');
-
-			$this->model_setting_event->deleteEventByCode(self::TRANSLATION_EVENT);
 
 			foreach (array_keys(self::EDITOR_EVENTS) as $code) {
 				$this->model_setting_event->deleteEventByCode($code);
@@ -1073,27 +1088,12 @@ class Russian extends \Opencart\System\Engine\Controller
 
 	/**
 	 * Brings the events in line with the settings. Idempotent: runs on install,
-	 * on the settings page, after save and after an update, so stores that
-	 * installed an older package get the events without reinstalling.
-	 *
-	 * The storefront event is always on: it applies overrides saved under
-	 * extension/ocn_language_russian/<route>, which the core editor creates
-	 * while the switch is off. The editor events follow the switch.
+	 * on the settings page, after save and after an update. All events follow
+	 * the switch: on adds the missing ones, off removes them.
 	 */
 	private function syncEvents(): void
 	{
 		$this->load->model('setting/event');
-
-		if (!$this->model_setting_event->getEventByCode(self::TRANSLATION_EVENT)) {
-			$this->model_setting_event->addEvent([
-				'code'        => self::TRANSLATION_EVENT,
-				'description' => 'Russian language: apply Language Editor overrides to extension phrases',
-				'trigger'     => 'catalog/language/*/after',
-				'action'      => 'extension/ocn_language_russian/event/translation',
-				'status'      => 1,
-				'sort_order'  => 10
-			]);
-		}
 
 		$enabled = $this->editorRouteEnabled();
 
@@ -1103,7 +1103,7 @@ class Russian extends \Opencart\System\Engine\Controller
 			if ($enabled && !$exists) {
 				$this->model_setting_event->addEvent([
 					'code'        => $code,
-					'description' => 'Russian language: Language Editor shows Russian phrases under storefront routes',
+					'description' => 'Russian language: Design > Language Editor works for Russian phrases',
 					'trigger'     => $event['trigger'],
 					'action'      => $event['action'],
 					'status'      => 1,
@@ -1116,14 +1116,33 @@ class Russian extends \Opencart\System\Engine\Controller
 	}
 
 	/**
-	 * The switch is on until it is saved off: stores that never saved the
-	 * settings after the update get the fix too.
+	 * Points an existing ru-ru language at this extension.
+	 *
+	 * A store moved from a build with Russian phrases in the core (admin/language/ru-ru,
+	 * catalog/language/ru-ru) keeps ru-ru with an empty extension field. On a
+	 * stock OpenCart those directories do not exist, so the admin and the
+	 * storefront fall back to English. Runs on install and on the settings page,
+	 * so a store installed with an older package is repaired without reinstalling.
+	 *
+	 * @param array<string, mixed> $language_info
+	 */
+	private function bindLanguageExtension(array $language_info): void
+	{
+		if ((string)($language_info['extension'] ?? '') === 'ocn_language_russian') {
+			return;
+		}
+
+		$language_info['extension'] = 'ocn_language_russian';
+
+		$this->model_localisation_language->editLanguage((int)$language_info['language_id'], $language_info);
+	}
+
+	/**
+	 * Off until it is saved on.
 	 */
 	private function editorRouteEnabled(): bool
 	{
-		$value = $this->config->get(self::EDITOR_SETTING);
-
-		return $value === null || $value === '' || (bool)$value;
+		return (bool)$this->config->get(self::EDITOR_SETTING);
 	}
 
 	/**

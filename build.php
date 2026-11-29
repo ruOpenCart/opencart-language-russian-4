@@ -7,9 +7,11 @@
  * (рабочая ветка форка не переключается). SQL и язык мастера для второго архива
  * читаются из рабочего дерева этой ветки.
  *
- * php ocn/language/build.php [версия] [--version=версия] [--copy] [--tag=тег]
+ * php ocn/language/build.php [версия] [--version=версия] [--copy] [--tag=тег] [--check]
  * Без версии читается константа VERSION ветки OPENCART_BRANCH.
  * Без --copy и --tag меняются только два zip в dist/. --tag подразумевает --copy.
+ * Перед сборкой фразы сверяются с OpenCart той же версии (check.php). --check только
+ * проверяет и ничего не собирает; --tag с ошибками проверки не создаёт ни коммит, ни тег.
  * Справка: php ocn/language/build.php --help
  */
 
@@ -19,6 +21,8 @@ if ($scriptDir === false) {
 	fwrite(STDERR, "Не удалось определить каталог скрипта.\n");
 	exit(1);
 }
+
+require $scriptDir . DIRECTORY_SEPARATOR . 'check.php';
 
 $requested = parseBuildArgs(scriptArgs());
 
@@ -33,6 +37,7 @@ $defaults = [
 	'OPENCART_REPO'   => '',
 	'OPENCART_BRANCH' => 'lang-v4',
 	'PACKAGE_DIR'     => '',
+	'CHECK_REFERENCE' => '',
 ];
 $example = array_merge($defaults, parseEnvFile($examplePath));
 
@@ -76,7 +81,13 @@ $install = readInstall($packageRoot . DIRECTORY_SEPARATOR . 'install.json');
 $version = $requested['version'] ?? opencartVersion($repo, $branch);
 $tag = $requested['tag'];
 $copy = $requested['copy'] || $tag !== null;
+$checkOnly = $requested['check'];
+$checkReference = checkReference($repo, trim((string)$config['CHECK_REFERENCE']), $version);
 $packageGit = null;
+
+if ($checkOnly && $copy) {
+	fail('--check только проверяет перевод и не сочетается с --copy и --tag. Проверка и так выполняется перед ними.' . PHP_EOL . buildUsage());
+}
 
 if ($copy) {
 	$packageGit = packageGitRoot($packageDir);
@@ -128,6 +139,20 @@ unset($tarPath);
 @unlink($buildRoot . DIRECTORY_SEPARATOR . 'source.tar');
 
 $phraseStats = copyPhrases($extractDir, $stagingDir, $archivePaths);
+
+$checkReport = runTranslationCheck($repo, $checkReference, $buildRoot, $stagingDir);
+
+if ($checkOnly) {
+	exit($checkReport['errors'] ? 1 : 0);
+}
+
+if ($checkReport['errors']) {
+	if ($tag !== null) {
+		fail('Проверка перевода нашла ошибки. Коммит и тег ' . $tag . ' не созданы, архивы не собраны.');
+	}
+
+	fwrite(STDERR, 'Проверка перевода нашла ошибки. Архивы собираются для теста, но с --tag релиз не пройдёт.' . PHP_EOL);
+}
 
 $install['version'] = $version;
 $installJson = encodeInstall([
@@ -287,6 +312,66 @@ function opencartVersion(string $repo, string $branch): string {
 	return $match[1];
 }
 
+/**
+ * Эталон для проверки: CHECK_REFERENCE из .env, иначе первые четыре числа версии
+ * (4.1.0.4.RE9 → 4.1.0.4). Это тег или ветка в форке OpenCart.
+ */
+function checkReference(string $repo, string $configured, string $version): string {
+	$reference = $configured;
+
+	if ($reference === '') {
+		if (!preg_match('/^\d+\.\d+\.\d+\.\d+/', $version, $match)) {
+			fail('Из версии ' . $version . ' не выделить версию OpenCart для проверки перевода. Задайте CHECK_REFERENCE в .env.');
+		}
+
+		$reference = $match[0];
+	}
+
+	if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9._/\-]*$#', $reference) || str_contains($reference, '..')) {
+		fail('Некорректный CHECK_REFERENCE: ' . $reference);
+	}
+
+	$result = runCommand(['git', '-C', $repo, 'rev-parse', '--verify', '--quiet', $reference . '^{commit}'], $repo);
+
+	if ($result['code'] !== 0) {
+		fail('В форке нет тега или ветки ' . $reference . ' для проверки перевода. Получите теги OpenCart (git fetch upstream --tags) или задайте CHECK_REFERENCE в .env.');
+	}
+
+	return $reference;
+}
+
+/**
+ * Достаёт en-gb и контроллеры эталона через git archive, сверяет с ними собранные
+ * фразы и печатает отчёт.
+ */
+function runTranslationCheck(string $repo, string $reference, string $buildRoot, string $stagingDir): array {
+	$referenceDir = $buildRoot . DIRECTORY_SEPARATOR . 'reference';
+	$tarPath = $buildRoot . DIRECTORY_SEPARATOR . 'reference.tar';
+
+	if (!mkdir($referenceDir, 0777, true) && !is_dir($referenceDir)) {
+		fail('Не удалось создать ' . $referenceDir);
+	}
+
+	runGit($repo, [
+		'archive', '--format=tar', '--output=' . $tarPath, $reference, '--',
+		'upload/admin/language/en-gb',
+		'upload/catalog/language/en-gb',
+		'upload/extension/opencart/admin/language/en-gb',
+		'upload/extension/opencart/catalog/language/en-gb',
+		'upload/admin/controller',
+		'upload/catalog/controller',
+		'upload/extension/opencart/admin/controller',
+		'upload/extension/opencart/catalog/controller',
+	]);
+	extractTar($tarPath, $referenceDir);
+	@unlink($tarPath);
+
+	$report = checkTranslation($referenceDir . DIRECTORY_SEPARATOR . 'upload', $stagingDir);
+	fwrite(STDOUT, checkFormat($report, $reference));
+
+	return $report;
+}
+
 function scriptArgs(): array {
 	if (isset($_SERVER['argv']) && is_array($_SERVER['argv'])) {
 		return $_SERVER['argv'];
@@ -310,6 +395,10 @@ function buildUsage(): string {
 		'ocn_language_russian.install.zip распаковывают поверх дистрибутива OpenCart до запуска /install/ и в мастере выбирают русский.',
 		'--copy кладёт ru-ru в ocn_language_russian.ocmod и обновляет version в install.json и composer.json, без коммита.',
 		'--tag подразумевает --copy, затем коммит и аннотированный тег. Zip в git не добавляется, если его там ещё нет. Push не выполняется.',
+		'  php build.php --check',
+		'Перед сборкой фразы ветки сверяются с en-gb и контроллерами OpenCart той же версии (тег из CHECK_REFERENCE',
+		'или первые четыре числа версии). --check только печатает отчёт и выходит с кодом 1, если есть ошибки.',
+		'Без --check сборка с ошибками проверки собирает zip для теста, а --tag останавливается до коммита.',
 	]);
 }
 
@@ -327,9 +416,19 @@ function parseBuildArgs(array $argv): array {
 	$tag = null;
 	$tagSeen = false;
 	$copy = false;
+	$check = false;
 
 	for ($index = 0, $count = count($args); $index < $count; $index++) {
 		$arg = $args[$index];
+
+		if ($arg === '--check') {
+			if ($check) {
+				fail('Флаг --check указан дважды.' . PHP_EOL . buildUsage());
+			}
+
+			$check = true;
+			continue;
+		}
 
 		if ($arg === '--copy') {
 			if ($copy) {
@@ -420,6 +519,7 @@ function parseBuildArgs(array $argv): array {
 		'version' => $version,
 		'tag'     => $tagSeen ? requireToken((string)$tag, 'Тег') : null,
 		'copy'    => $copy,
+		'check'   => $check,
 	];
 }
 

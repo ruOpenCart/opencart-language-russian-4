@@ -9,9 +9,13 @@
  *       Загружает файлы ru-ru из рабочего дерева ветки OPENCART_BRANCH как одобренный
  *       перевод. --since берёт файлы ru-ru, изменённые после коммита. Без --yes только
  *       показывает, какой файл с каким исходником Crowdin сопоставлен.
- *   php tools/crowdin.php compare
- *       Собирает в Crowdin выгрузку русского перевода ветки и сверяет её по ключам
- *       с ru-ru рабочего дерева. Код выхода 1, если значения расходятся.
+ *   php tools/crowdin.php compare [--since=<коммит>]
+ *       Сверяет перевод в Crowdin по ключам с ru-ru рабочего дерева. Код выхода 1,
+ *       если значения расходятся. Без --since сверяет всю ветку по сборке выгрузки;
+ *       Crowdin отдаёт прежнюю сборку, пока не заметит изменений, и загрузка перевода
+ *       её не обновляет, поэтому печатается время сборки. С --since выгружает каждый
+ *       файл ru-ru, изменённый после коммита, отдельно и без этого кэша — так
+ *       проверяют только что загруженные правки.
  *
  * Настройки из .env в корне репозитория: CROWDIN_TOKEN, CROWDIN_PROJECT_ID,
  * OPENCART_REPO, OPENCART_BRANCH. Токен не печатается.
@@ -51,7 +55,7 @@ switch ($command) {
 		break;
 
 	case 'compare':
-		exit(crowdinCompare($api, $token, $repo, $branch));
+		exit(crowdinCompare($api, $token, $repo, $branch, $args));
 
 	default:
 		fwrite(STDERR, "Команды: status, upload, compare. Подробности в начале tools/crowdin.php и в RELEASE.md.\n");
@@ -67,19 +71,7 @@ function crowdinUpload(string $api, string $token, string $repo, string $branch,
 		if ($arg === '--yes') {
 			$apply = true;
 		} elseif (str_starts_with($arg, '--since=')) {
-			$since = substr($arg, strlen('--since='));
-
-			if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9._/~^\-]*$#', $since)) {
-				crowdinFail('Некорректный коммит в --since: ' . $since);
-			}
-
-			$out = crowdinGit($worktree, ['diff', '--name-only', $since, 'HEAD', '--', 'upload']);
-
-			foreach (preg_split('/\R/', trim($out)) as $line) {
-				if (preg_match('#/language/ru-ru/.+\.php$#', $line)) {
-					$paths[] = $line;
-				}
-			}
+			$paths = array_merge($paths, crowdinChangedFiles($worktree, substr($arg, strlen('--since='))));
 		} elseif (str_starts_with($arg, '-')) {
 			crowdinFail('Неизвестный аргумент: ' . $arg);
 		} else {
@@ -155,14 +147,46 @@ function crowdinUpload(string $api, string $token, string $repo, string $branch,
 	}
 }
 
-function crowdinCompare(string $api, string $token, string $repo, string $branch): int {
+/** @return list<string> файлы ru-ru (пути от корня репозитория), изменённые после коммита, включая удалённые */
+function crowdinChangedFiles(string $worktree, string $since): array {
+	if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9._/~^\-]*$#', $since)) {
+		crowdinFail('Некорректный коммит в --since: ' . $since);
+	}
+
+	$paths = [];
+
+	foreach (preg_split('/\R/', trim(crowdinGit($worktree, ['diff', '--name-only', $since, 'HEAD', '--', 'upload']))) as $line) {
+		if (preg_match('#/language/ru-ru/.+\.php$#', $line)) {
+			$paths[] = $line;
+		}
+	}
+
+	return $paths;
+}
+
+function crowdinCompare(string $api, string $token, string $repo, string $branch, array $args): int {
 	$worktree = crowdinWorktree($repo, $branch);
 	$branchId = crowdinBranchId($api, $token, $branch);
+	$since = null;
+
+	foreach ($args as $arg) {
+		if (str_starts_with($arg, '--since=')) {
+			$since = substr($arg, strlen('--since='));
+		} else {
+			crowdinFail('Неизвестный аргумент: ' . $arg);
+		}
+	}
+
+	if ($since !== null) {
+		return crowdinCompareFiles($api, $token, $worktree, $branchId, $branch, crowdinChangedFiles($worktree, $since));
+	}
+
 	$build = crowdinJson('POST', $api . '/translations/builds', $token, json_encode([
 		'branchId'          => $branchId,
 		'targetLanguageIds' => ['ru'],
 	]), ['Content-Type: application/json']);
 	$buildId = $build['data']['id'];
+	echo 'Сборка выгрузки ' . $buildId . ' от ' . $build['data']['createdAt'] . '. Если она старше последней загрузки перевода, Crowdin отдал прежнюю сборку: проверьте правки через --since.' . PHP_EOL;
 
 	for ($attempt = 0; $attempt < 100; $attempt++) {
 		$status = crowdinJson('GET', $api . '/translations/builds/' . $buildId, $token)['data']['status'];
@@ -196,25 +220,63 @@ function crowdinCompare(string $api, string $token, string $repo, string $branch
 
 		$relative = 'upload/' . $match[1] . $match[2] . '/language/ru-ru/' . $match[3];
 		$files++;
-		$local = $worktree . '/' . $relative;
+		crowdinDiffFile($relative, $content, $worktree, $differences);
+	}
 
-		if (!is_file($local)) {
-			$differences[$relative][] = 'файла нет в рабочем дереве';
+	return crowdinReport($differences, $files, 'Выгрузка Crowdin против ветки ' . $branch);
+}
+
+/** Выгружает из Crowdin по одному файлу (без кэша сборки) и сверяет с рабочим деревом. */
+function crowdinCompareFiles(string $api, string $token, string $worktree, int $branchId, string $branch, array $paths): int {
+	$sources = crowdinSourceFiles($api, $token, $branchId, $branch);
+	$files = 0;
+	$differences = [];
+
+	foreach ($paths as $path) {
+		$source = preg_replace('#/language/ru-ru/#', '/language/en-gb/', $path, 1);
+
+		if (!isset($sources[$source])) {
+			// Удалённый файл или остаток без исходника: Crowdin его не выгружает
 			continue;
 		}
 
-		$crowdin = crowdinLoadString($content);
-		$ours = crowdinLoadFile($local);
+		$export = crowdinJson('POST', $api . '/translations/exports', $token, json_encode([
+			'targetLanguageId' => 'ru',
+			'fileIds'          => [$sources[$source]],
+		]), ['Content-Type: application/json']);
+		[$code, $content] = crowdinRequest('GET', $export['data']['url'], null);
 
-		foreach ($ours as $key => $value) {
-			if (!array_key_exists($key, $crowdin)) {
-				$differences[$relative][] = $key . ': нет в Crowdin';
-			} elseif (crowdinNormalize($crowdin[$key]) !== crowdinNormalize($value)) {
-				$differences[$relative][] = $key . ': в Crowdin ' . crowdinShort($crowdin[$key]) . ', в ветке ' . crowdinShort($value);
-			}
+		if ($code !== 200) {
+			crowdinFail('Не удалось скачать перевод ' . $path . ': HTTP ' . $code);
 		}
+
+		$files++;
+		crowdinDiffFile($path, $content, $worktree, $differences);
 	}
 
+	return crowdinReport($differences, $files, 'Перевод в Crowdin против ветки ' . $branch . ' по изменённым файлам');
+}
+
+function crowdinDiffFile(string $relative, string $content, string $worktree, array &$differences): void {
+	$local = $worktree . '/' . $relative;
+
+	if (!is_file($local)) {
+		$differences[$relative][] = 'файла нет в рабочем дереве';
+		return;
+	}
+
+	$crowdin = crowdinLoadString($content);
+
+	foreach (crowdinLoadFile($local) as $key => $value) {
+		if (!array_key_exists($key, $crowdin)) {
+			$differences[$relative][] = $key . ': нет в Crowdin';
+		} elseif (crowdinNormalize($crowdin[$key]) !== crowdinNormalize($value)) {
+			$differences[$relative][] = $key . ': в Crowdin ' . crowdinShort($crowdin[$key]) . ', в ветке ' . crowdinShort($value);
+		}
+	}
+}
+
+function crowdinReport(array $differences, int $files, string $title): int {
 	foreach ($differences as $file => $items) {
 		echo $file . PHP_EOL;
 
@@ -224,7 +286,7 @@ function crowdinCompare(string $api, string $token, string $repo, string $branch
 	}
 
 	$count = array_sum(array_map('count', $differences));
-	echo "Выгрузка Crowdin против ветки $branch: файлов $files, расхождений $count в " . count($differences) . ' файлах.' . PHP_EOL;
+	echo $title . ': файлов ' . $files . ', расхождений ' . $count . ' в ' . count($differences) . ' файлах.' . PHP_EOL;
 
 	return $count ? 1 : 0;
 }

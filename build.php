@@ -8,7 +8,7 @@
  * читаются из рабочего дерева этой ветки.
  *
  * php ocn/language/build.php [версия] [--version=версия] [--copy] [--tag=тег] [--check]
- * Без версии читается константа VERSION ветки OPENCART_BRANCH.
+ * Версия с планом миграции читается из install.json и сверяется с ядром ветки OPENCART_BRANCH.
  * Без --copy и --tag меняются только два zip в dist/. --tag подразумевает --copy.
  * Перед сборкой фразы сверяются с OpenCart той же версии (check.php). --check только
  * проверяет и ничего не собирает; --tag с ошибками проверки не создаёт ни коммит, ни тег.
@@ -78,7 +78,24 @@ if (!is_dir($repo . DIRECTORY_SEPARATOR . '.git') && !is_file($repo . DIRECTORY_
 
 $packageRoot = packageRoot($packageDir);
 $install = readInstall($packageRoot . DIRECTORY_SEPARATOR . 'install.json');
-$version = $requested['version'] ?? opencartVersion($repo, $branch);
+$core = opencartVersion($repo, $branch);
+$version = $requested['version'] ?? $install['version'] ?? $core;
+if (array_key_exists('ocn_schema', $install)) {
+	$schema = $install['ocn_schema'];
+	$pattern = '/^' . preg_quote($core, '/') . '\.RE([1-9][0-9]*)$/D';
+	if (!is_string($version) || $version !== ($install['version'] ?? null) || !preg_match($pattern, $version, $target)) {
+		fail('Версия с планом ocn_schema должна совпадать с install.json и иметь вид ' . $core . '.RE<номер>.');
+	}
+	if (!is_array($schema) || count($schema) !== 3 || ($schema['format'] ?? null) !== 1 || ($schema['tables'] ?? null) !== []
+		|| empty($schema['from']) || !is_array($schema['from']) || !array_is_list($schema['from'])) {
+		fail('Русификатор поддерживает ocn_schema формата 1 со списком from и пустым массивом tables.');
+	}
+	foreach ($schema['from'] as $source) {
+		if (!is_string($source) || !preg_match($pattern, $source, $previous) || $previous[1] >= $target[1]) {
+			fail('В ocn_schema.from допустимы только предыдущие выпуски русификатора для ' . $core);
+		}
+	}
+}
 $tag = $requested['tag'];
 $copy = $requested['copy'] || $tag !== null;
 $checkOnly = $requested['check'];
@@ -155,14 +172,7 @@ if ($checkReport['errors']) {
 }
 
 $install['version'] = $version;
-$installJson = encodeInstall([
-	'name'        => $install['name'],
-	'description' => $install['description'],
-	'code'        => $install['code'],
-	'version'     => $version,
-	'author'      => $install['author'],
-	'link'        => $install['link'],
-]);
+$installJson = encodeInstall($install);
 writeFile($stagingDir . DIRECTORY_SEPARATOR . 'install.json', $installJson);
 
 if (!is_dir($distDir) && !mkdir($distDir, 0777, true) && !is_dir($distDir)) {
@@ -174,13 +184,13 @@ if (is_file($zipPath)) {
 }
 
 writeZip($stagingDir, $zipPath);
-verifyZip($zipPath, $repo, $branch, $packageRoot, $version);
+verifyZip($zipPath, $repo, $branch, $packageRoot, $install);
 
 $installZipPath = $distDir . DIRECTORY_SEPARATOR . 'ocn_language_russian.install.zip';
 $worktree = branchWorktree($repo, $branch);
 writeInstallZip($stagingDir, $buildRoot, $worktree, $installZipPath, $zipPath);
 
-fwrite(STDOUT, 'Версия OpenCart: ' . $version . PHP_EOL);
+fwrite(STDOUT, 'Версия русификатора: ' . $version . PHP_EOL);
 fwrite(STDOUT, 'Файлов каркаса: ' . $skeletonCount . PHP_EOL);
 fwrite(STDOUT, 'Файлов фраз: ' . $phraseStats['copied'] . PHP_EOL);
 fwrite(STDOUT, 'Пропущено: ' . $phraseStats['skipped'] . PHP_EOL);
@@ -384,12 +394,12 @@ function buildUsage(): string {
 	return implode(PHP_EOL, [
 		'Сборка русификатора. Запуск из корня форка или из каталога скрипта:',
 		'  php ocn/language/build.php',
-		'  php build.php 4.1.0.4',
-		'  php build.php --version=4.1.0.4',
-		'  php build.php 4.1.0.4 --copy',
-		'  php ocn/language/build.php 4.1.0.4 --tag=4.1.0.4',
-		'  php ocn/language/build.php 4.1.0.4 --tag 4.1.0.4',
-		'Без версии читается константа VERSION из upload/index.php ветки OPENCART_BRANCH.',
+		'  php build.php 4.1.0.4.RE12',
+		'  php build.php --version=4.1.0.4.RE12',
+		'  php build.php 4.1.0.4.RE12 --copy',
+		'  php ocn/language/build.php 4.1.0.4.RE12 --tag=4.1.0.4.RE12',
+		'  php ocn/language/build.php 4.1.0.4.RE12 --tag 4.1.0.4.RE12',
+		'Версия с планом миграции берётся из install.json. Ядро сверяется с веткой OPENCART_BRANCH.',
 		'Без --copy и --tag в dist/ собираются два zip, дерево пакета не меняется.',
 		'ocn_language_russian.ocmod.zip ставят в уже установленный магазин через установщик расширений.',
 		'ocn_language_russian.install.zip распаковывают поверх дистрибутива OpenCart до запуска /install/ и в мастере выбирают русский.',
@@ -1242,6 +1252,9 @@ function copyTreeInto(string $source, string $destRoot, string $destPrefix): voi
 }
 
 function verifyInstallZip(string $zipPath, string $sqlPath, string $ocmodZipPath): void {
+	if (zipRead($zipPath, 'upload/extension/ocn_language_russian/install.json') !== zipRead($ocmodZipPath, 'install.json')) {
+		fail('Манифесты в архивах установки и расширения отличаются.');
+	}
 	$required = [
 		'upload/install/opencart-ru-ru.sql',
 		'upload/install/language/ru-ru/default.php',
@@ -1301,7 +1314,7 @@ function verifyInstallZip(string $zipPath, string $sqlPath, string $ocmodZipPath
 	}
 }
 
-function verifyZip(string $zipPath, string $repo, string $branch, string $packageRoot, string $version): void {
+function verifyZip(string $zipPath, string $repo, string $branch, string $packageRoot, array $manifest): void {
 	$required = [
 		'install.json',
 		'admin/controller/language/russian.php',
@@ -1336,8 +1349,8 @@ function verifyZip(string $zipPath, string $repo, string $branch, string $packag
 	$install = zipRead($zipPath, 'install.json');
 	$decoded = json_decode($install, true);
 
-	if (!is_array($decoded) || ($decoded['version'] ?? '') !== $version) {
-		fail('version в install.json архива не равна ' . $version);
+	if ($decoded !== $manifest) {
+		fail('Манифест в архиве отличается от проверенного install.json.');
 	}
 
 	$productFromGit = runGit($repo, ['show', $branch . ':upload/admin/language/ru-ru/catalog/product.php']);

@@ -20,7 +20,9 @@ SQL и язык мастера для второго архива берутся
 
 Скрипт запускается из корня форка OpenCart или из этого каталога (в форке это `ocn/language`).
 
-Без аргументов версия для `install.json` читается из константы `VERSION` в `upload/index.php` выбранной ветки:
+По умолчанию сборщик берёт версию русификатора из `install.json`. Первые четыре числа должны совпадать с `VERSION` в `upload/index.php` ветки перевода.
+
+В рабочей 4.1.0.4.RE12 добавлен план `ocn_schema` формата 1. Поддерживается переход с 4.1.0.4.RE11 без изменения структуры базы. Сборщик сверяет манифест в обоих ZIP. При переходе к следующему выпуску обновите `version` в `install.json` и `composer.json`, проверьте список предыдущих выпусков того же ядра в `ocn_schema.from`. Явный аргумент версии для пакета с планом должен совпадать с манифестом. Для другого выпуска возьмите соответствующую ревизию пакета.
 
 ```text
 php ocn/language/build.php
@@ -30,8 +32,8 @@ php build.php
 Версию можно передать позиционным аргументом или флагом:
 
 ```text
-php build.php 4.1.0.4
-php ocn/language/build.php --version=4.1.0.4
+php build.php 4.1.0.4.RE12
+php ocn/language/build.php --version=4.1.0.4.RE12
 ```
 
 Нужен один позиционный аргумент — сама версия. Пустая строка и строка из пробелов не подставляются. Справка: `php build.php --help`.
@@ -39,8 +41,8 @@ php ocn/language/build.php --version=4.1.0.4
 ## Копирование фраз в репозиторий
 
 ```text
-php build.php 4.1.0.4 --copy
-php ocn/language/build.php 4.1.0.4 --copy
+php build.php 4.1.0.4.RE12 --copy
+php ocn/language/build.php 4.1.0.4.RE12 --copy
 ```
 
 `--copy` после сборки zip копирует свежие `ru-ru` из ветки `lang-v4` в `ocn_language_russian.ocmod/` так, как они лежат в архиве: `admin/language/ru-ru`, `catalog/language/ru-ru`, пути расширений — внутрь `language/ru-ru/extension/opencart`. Обновляются `install.json` (поле version) и `composer.json` (поле version, если оно есть). Коммит не создаётся. Zip остаётся в `dist/`.
@@ -52,8 +54,8 @@ php ocn/language/build.php 4.1.0.4 --copy
 Тег не равен версии сам по себе. `--tag` подразумевает `--copy`: сначала копирование, затем коммит и аннотированный тег.
 
 ```text
-php build.php 4.1.0.4 --tag=4.1.0.4
-php ocn/language/build.php 4.1.0.4 --tag 4.1.0.4
+php build.php 4.1.0.4.RE12 --tag=4.1.0.4.RE12
+php ocn/language/build.php 4.1.0.4.RE12 --tag 4.1.0.4.RE12
 ```
 
 Коммит и тег пишутся в этот репозиторий, не в форк OpenCart:
@@ -72,7 +74,7 @@ Push скрипт не выполняет. Если рабочее дерево 
 
 ```text
 php build.php --check
-php ocn/language/build.php 4.1.0.4.RE10 --check
+php ocn/language/build.php 4.1.0.4.RE12 --check
 ```
 
 Код выхода 1, если есть ошибки. `--check` не сочетается с `--copy` и `--tag`: перед ними проверка выполняется сама.

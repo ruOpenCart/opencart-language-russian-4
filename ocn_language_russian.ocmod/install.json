@@ -2,7 +2,14 @@
   "name": "[OCN] OpenCart Language Russian",
   "description": "Russian Language for Opencart by OCN",
   "code": "ocn_language_russian",
-  "version": "4.1.0.4.RE11",
+  "version": "4.1.0.4.RE12",
+  "ocn_schema": {
+    "format": 1,
+    "from": [
+      "4.1.0.4.RE11"
+    ],
+    "tables": []
+  },
   "author": "Hkr",
   "link": "https://github.com/ruOpenCart/opencart-language-russian-4"
 }

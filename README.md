@@ -1,5 +1,13 @@
 # Русский язык для OpenCart 4
 
+> **Вы используете это ПО на свой страх и риск. Автор не несёт никакой ответственности**
+>
+> Замена переводов и ЧПУ может изменить тексты и адреса страниц. Сначала проверьте действие на тестовом магазине. Применяйте изменения в действующем магазине, только если понимаете последствия. Перед опасной операцией сделайте независимую резервную копию файлов и базы данных.
+>
+> **You use this software at your own risk. The author accepts no liability whatsoever.**
+>
+> Replacing translations and SEO URLs can change page text and addresses. Test the action on a test store first. Proceed on a live store only if you understand the consequences. Make an independent backup of the files and database before any destructive action.
+
 Перевод на русский язык опенкарт 4
 
 ## Переведены папки

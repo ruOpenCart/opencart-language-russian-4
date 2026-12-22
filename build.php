@@ -920,7 +920,7 @@ function shouldSkipSkeleton(string $relative): bool {
 		return true;
 	}
 
-	if ($relative === 'admin/language/ru-ru/language/russian.php') {
+	if ($relative === 'admin/language/ru-ru/language/russian.php' || $relative === 'admin/language/ru-ru/kit/risk.php') {
 		return false;
 	}
 
@@ -976,7 +976,7 @@ function copyPhrases(string $extractDir, string $stagingDir, array $archivePaths
 			continue;
 		}
 
-		if ($destination === 'admin/language/ru-ru/language/russian.php') {
+		if ($destination === 'admin/language/ru-ru/language/russian.php' || $destination === 'admin/language/ru-ru/kit/risk.php') {
 			$skipped++;
 			continue;
 		}
@@ -1322,6 +1322,8 @@ function verifyZip(string $zipPath, string $repo, string $branch, string $packag
 		'admin/view/template/language/russian.twig',
 		'admin/language/en-gb/language/russian.php',
 		'admin/language/ru-ru/language/russian.php',
+		'admin/language/ru-ru/kit/risk.php',
+		'admin/language/en-gb/kit/risk.php',
 		'admin/language/ru-ru/catalog/product.php',
 	];
 	$entries = zipEntries($zipPath);

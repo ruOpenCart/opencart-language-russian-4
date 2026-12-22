@@ -395,6 +395,10 @@ function languageSaveBusy(busy, message) {
     $('#ocn-language-save-veil, #ocn-language-save-status').remove();
 }
 
+function ocnLanguageConfirm(message) {
+    return window.ocnRiskText && message && window.confirm(message + '\n\n' + window.ocnRiskText);
+}
+
 $('#form-language').on('submit', function(e) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -405,12 +409,19 @@ $('#form-language').on('submit', function(e) {
 
     var form = $(this);
 
+    var data = new URLSearchParams(form.serialize());
+    var defaults = Array.from(data.keys()).some(key => key.startsWith('language_russian_default_')) ||
+        (data.get('language_russian_preset') !== 'russia' && Number(data.get('language_russian_zone_id')) > 0);
+    if (defaults) {
+        if (!ocnLanguageConfirm({{ text_risk_defaults|json_encode|raw }})) return;
+        data.set('ocn_risk_ack', '1');
+    }
     languageSaveBusy(true);
 
     $.ajax({
         url: form.attr('action').replaceAll('&amp;', '&'),
         type: 'post',
-        data: form.serialize(),
+        data: data.toString(),
         dataType: 'json',
         complete: function() {
             languageSaveBusy(false);
@@ -464,6 +475,10 @@ $('#button-english').on('click', function() {
         return;
     }
 
+    if (!ocnLanguageConfirm($('#input-english-import').prop('checked')
+        ? {{ text_risk_import|json_encode|raw }}
+        : {{ text_risk_english|json_encode|raw }})) return;
+
     var busyText = button.data('mode') === 'descriptions'
         ? {{ text_english_descriptions|json_encode|raw }}
         : {{ text_english_adding|json_encode|raw }};
@@ -473,7 +488,7 @@ $('#button-english').on('click', function() {
     $.ajax({
         url: '{{ english }}'.replaceAll('&amp;', '&'),
         type: 'post',
-        data: {import: $('#input-english-import').prop('checked') ? 1 : 0},
+        data: {ocn_risk_ack: 1, import: $('#input-english-import').prop('checked') ? 1 : 0},
         dataType: 'json',
         complete: function() {
             languageSaveBusy(false);
@@ -620,7 +635,8 @@ $('#form-seo').on('submit', function(e) {
         return;
     }
 
-    var data = form.serialize();
+    if (!ocnLanguageConfirm({{ text_risk_seo|json_encode|raw }})) return;
+    var data = form.serialize() + '&ocn_risk_ack=1';
 
     seoBusy(form, true);
 
@@ -666,7 +682,8 @@ $('#form-translation').on('submit', function(e) {
         return;
     }
 
-    var data = form.serialize();
+    if (!ocnLanguageConfirm({{ text_risk_translation|json_encode|raw }})) return;
+    var data = form.serialize() + '&ocn_risk_ack=1';
 
     translationBusy(form, true);
 
@@ -754,12 +771,13 @@ $('#button-upgrade').on('click', function() {
         return;
     }
 
+    if (!ocnLanguageConfirm({{ text_risk_upgrade|json_encode|raw }})) return;
     setUpdateBusy(true, button);
 
     $.ajax({
         url: '{{ upgrade }}'.replaceAll('&amp;', '&'),
         type: 'post',
-        data: {apply: 1},
+        data: {apply: 1, ocn_risk_ack: 1},
         dataType: 'json',
         success: function(json) {
             $('.alert-dismissible').remove();

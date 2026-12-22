@@ -126,6 +126,12 @@ class Russian extends \Opencart\System\Engine\Controller
 		$this->response->setOutput($this->load->view('extension/ocn_language_russian/language/russian', $data));
 	}
 
+	private function riskAcknowledged(): bool
+	{
+		return ($this->request->server['REQUEST_METHOD'] ?? '') === 'POST'
+			&& ($this->request->post['ocn_risk_ack'] ?? null) === '1';
+	}
+
 	public function save(): void
 	{
 		$this->load->language('extension/ocn_language_russian/language/russian');
@@ -134,6 +140,10 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$json['error'] = $this->language->get('error_permission');
+		} elseif (($this->request->server['REQUEST_METHOD'] ?? '') !== 'POST') {
+			$json['error'] = $this->language->get('error_permission');
+		} elseif (in_array(true, $this->requestedDefaults(), true) && !$this->riskAcknowledged()) {
+			$json['error'] = $this->language->get('error_risk_ack');
 		}
 
 		$apply = $this->requestedDefaults();
@@ -156,6 +166,7 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$json) {
 			$setting = $this->request->post;
+			unset($setting['ocn_risk_ack']);
 			$setting['language_russian_preset'] = isset($this->presets()[$preset]) ? $preset : '';
 			$setting['language_russian_zone_id'] = $this->storedZoneId();
 
@@ -190,6 +201,8 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$json['error'] = $this->language->get('error_permission');
+		} elseif (!$this->riskAcknowledged()) {
+			$json['error'] = $this->language->get('error_risk_ack');
 		}
 
 		$import = !empty($this->request->post['import']);
@@ -810,6 +823,8 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$json['error'] = $this->language->get('error_permission');
+		} elseif (!$this->riskAcknowledged()) {
+			$json['error'] = $this->language->get('error_risk_ack');
 		}
 
 		$diff = null;
@@ -851,9 +866,11 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$json['error'] = $this->language->get('error_permission');
+		} elseif (!$this->riskAcknowledged()) {
+			$json['error'] = $this->language->get('error_risk_ack');
 		}
 
-		$language_id = $this->russianLanguageId();
+		$language_id = $json ? 0 : $this->russianLanguageId();
 
 		if (!$json && !$language_id) {
 			$json['error'] = $this->language->get('error_translation_language');
@@ -919,9 +936,11 @@ class Russian extends \Opencart\System\Engine\Controller
 
 		if (!$this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian')) {
 			$json['error'] = $this->language->get('error_permission');
+		} elseif (!$this->riskAcknowledged()) {
+			$json['error'] = $this->language->get('error_risk_ack');
 		}
 
-		$language_id = $this->russianLanguageId();
+		$language_id = $json ? 0 : $this->russianLanguageId();
 
 		if (!$json && !$language_id) {
 			$json['error'] = $this->language->get('error_seo_language');

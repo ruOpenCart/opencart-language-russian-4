@@ -1,4 +1,12 @@
 <?php
+$_['error_risk_ack'] = 'Confirm that you tested this on a test store, made an independent backup and understand the consequences.';
+$_['text_risk_defaults'] = 'The selected store settings will replace the current values. Currency changes can affect displayed prices. Language changes can affect the storefront or administration.';
+$_['text_risk_english'] = 'English will be added to the store. Check translation coverage before using it.';
+$_['text_risk_import'] = 'The install SQL will replace English descriptions. Manual edits to those descriptions will be lost.';
+$_['text_risk_translation'] = 'Selected rows will replace current translations. Currency names are shared across languages.';
+$_['text_risk_seo'] = 'Selected Russian SEO URLs will be added. Links to these pages may change.';
+$_['text_risk_upgrade'] = 'Language pack files will be replaced or removed. Local file edits and unsaved page changes will be lost.';
+
 // Heading
 $_['heading_title']    = 'Russian Language';
 

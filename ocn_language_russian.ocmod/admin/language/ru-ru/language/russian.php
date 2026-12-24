@@ -157,6 +157,7 @@ $_['error_seo_language'] = 'Язык ru-ru не найден, ЧПУ запис�
 $_['error_seo_keyword_empty'] = 'Укажите ЧПУ для %s.';
 $_['error_seo_keyword'] = 'ЧПУ «%s» не подходит. Допустимы буквы, цифры, дефис и подчёркивание.';
 $_['error_seo_exists'] = 'ЧПУ «%s» уже занято другой страницей этого магазина.';
+$_['text_release_forum'] = 'На форуме';
 $_['entry_version_installed'] = 'Установленная версия';
 $_['entry_version_available'] = 'Доступная версия';
 $_['button_compare'] = 'Проверить файлы';

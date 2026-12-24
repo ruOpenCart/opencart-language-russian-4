@@ -157,6 +157,7 @@ $_['error_seo_language'] = 'Language ru-ru was not found, so SEO URLs cannot be 
 $_['error_seo_keyword_empty'] = 'Enter an SEO URL for %s.';
 $_['error_seo_keyword'] = 'SEO URL “%s” is not valid. Letters, numbers, hyphens and underscores are allowed.';
 $_['error_seo_exists'] = 'SEO URL “%s” is already used by another page in this store.';
+$_['text_release_forum'] = 'On the forum';
 $_['entry_version_installed'] = 'Installed version';
 $_['entry_version_available'] = 'Available version';
 $_['button_compare'] = 'Check files';

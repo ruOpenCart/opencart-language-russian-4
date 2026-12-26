@@ -212,18 +212,88 @@ function crowdinCompare(string $api, string $token, string $repo, string $branch
 	$files = 0;
 	$differences = [];
 
+	// У каждого исходника свой шаблон выгрузки: ru-ru/, ru/, en-gb/ внутри ru/, а три файла
+	// API уходят в api/sale/. Файл выгрузки сопоставляется с исходником по его шаблону.
+	$patterns = crowdinExportPatterns($api, $token, $branchId, $branch);
+
 	foreach (crowdinUnzip($zip) as $name => $content) {
-		// У исходников разные шаблоны выгрузки: ru-ru/, ru/ или даже en-gb/ внутри ru/.
-		if (!preg_match('#upload/(extension/opencart/)?(admin|catalog|install)/language/[^/]+/(.+\.php)$#', $name, $match)) {
+		if (!str_ends_with($name, '.php')) {
 			continue;
 		}
 
-		$relative = 'upload/' . $match[1] . $match[2] . '/language/ru-ru/' . $match[3];
+		$source = null;
+
+		foreach ($patterns as $sourcePath => $regex) {
+			if (preg_match($regex, ltrim($name, '/'))) {
+				$source = $sourcePath;
+				break;
+			}
+		}
+
+		// Часть файлов Crowdin выгружает не по своему шаблону, а по пути по умолчанию
+		// (ru/upload/.../en-gb/...): тогда путь внутри language/<код>/ ведёт к исходнику.
+		if ($source === null && preg_match('#upload/(extension/opencart/)?(admin|catalog|install)/language/[^/]+/(.+\.php)$#', $name, $match)) {
+			$candidate = 'upload/' . $match[1] . $match[2] . '/language/en-gb/' . $match[3];
+
+			if (isset($patterns[$candidate])) {
+				$source = $candidate;
+			}
+		}
+
+		if ($source === null) {
+			$differences[$name][] = 'файл выгрузки не сопоставлен ни с одним исходником';
+			continue;
+		}
+
 		$files++;
-		crowdinDiffFile($relative, $content, $worktree, $differences);
+		crowdinDiffFile(preg_replace('#/language/en-gb/#', '/language/ru-ru/', $source, 1), $content, $worktree, $differences);
 	}
 
 	return crowdinReport($differences, $files, 'Выгрузка Crowdin против ветки ' . $branch);
+}
+
+/** @return array<string, string> путь исходника от корня репозитория => регулярное выражение пути в выгрузке */
+function crowdinExportPatterns(string $api, string $token, int $branchId, string $branch): array {
+	$patterns = [];
+
+	for ($offset = 0; ; $offset += 500) {
+		$page = crowdinJson('GET', $api . '/files?branchId=' . $branchId . '&recursion=1&limit=500&offset=' . $offset, $token);
+
+		foreach ($page['data'] as $item) {
+			$path = ltrim($item['data']['path'], '/');
+
+			if (str_starts_with($path, $branch . '/')) {
+				$path = substr($path, strlen($branch) + 1);
+			}
+
+			$pattern = ltrim((string)($item['data']['exportOptions']['exportPattern'] ?? ''), '/');
+
+			if ($pattern === '') {
+				continue;
+			}
+
+			$name = basename($path);
+			$replace = [
+				'%original_file_name%' => preg_quote($name, '#'),
+				'%file_name%'          => preg_quote(pathinfo($name, PATHINFO_FILENAME), '#'),
+				'%file_extension%'     => preg_quote(pathinfo($name, PATHINFO_EXTENSION), '#'),
+				'%original_path%'      => preg_quote(dirname($path), '#'),
+			];
+			$regex = preg_quote($pattern, '#');
+
+			foreach ($replace as $placeholder => $value) {
+				$regex = str_replace(preg_quote($placeholder, '#'), $value, $regex);
+			}
+
+			// Код языка и прочие подстановки — один сегмент пути, ** — любой путь.
+			$regex = preg_replace('#%[a-z_]+%#', '[^/]+', str_replace('\*\*', '.*', $regex));
+			$patterns[$path] = '#^(?:[^/]+/)?' . $regex . '$#';
+		}
+
+		if (count($page['data']) < 500) {
+			return $patterns;
+		}
+	}
 }
 
 /** Выгружает из Crowdin по одному файлу (без кэша сборки) и сверяет с рабочим деревом. */

@@ -657,6 +657,8 @@ function publishPackage(string $packageGit, string $forkRepo, string $packageRoo
 	fwrite(STDOUT, 'Коммит пакета: ' . $version . PHP_EOL);
 	fwrite(STDOUT, 'Тег пакета: ' . $tag . PHP_EOL);
 
+	verifyZipAgainstTag($packageGit, $tag, $relativeRoot, $zipPath, dirname($stagingDir));
+
 	if ($zips !== []) {
 		fwrite(STDOUT, 'Zip в пакете: ' . implode(', ', $zips) . PHP_EOL);
 	}
@@ -879,8 +881,14 @@ function removeTree(string $dir): void {
 	rmdir($dir);
 }
 
+/**
+ * Copies the extension skeleton into staging. With core.autocrlf=true the working tree
+ * holds CRLF while Git stores LF: a file stored as LF goes into the zip as LF, so the
+ * archive matches the tag byte for byte. Files stored with CRLF stay as they are.
+ */
 function copySkeleton(string $packageRoot, string $stagingDir): int {
 	$count = 0;
+	$lfInIndex = skeletonLfFiles($packageRoot);
 	$iterator = new RecursiveIteratorIterator(
 		new RecursiveDirectoryIterator($packageRoot, FilesystemIterator::SKIP_DOTS)
 	);
@@ -897,6 +905,16 @@ function copySkeleton(string $packageRoot, string $stagingDir): int {
 		}
 
 		copyInto($stagingDir, $relative, $item->getPathname());
+
+		if (isset($lfInIndex[$relative])) {
+			$copied = $stagingDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
+			$contents = file_get_contents($copied);
+
+			if ($contents !== false && str_contains($contents, "\r\n")) {
+				writeFile($copied, str_replace("\r\n", "\n", $contents));
+			}
+		}
+
 		$count++;
 	}
 
@@ -905,6 +923,95 @@ function copySkeleton(string $packageRoot, string $stagingDir): int {
 	}
 
 	return $count;
+}
+
+/**
+ * @return array<string, true> paths relative to $packageRoot that Git stores with LF
+ *                             (empty when the skeleton is not in a Git work tree)
+ */
+function skeletonLfFiles(string $packageRoot): array {
+	$result = runCommand(['git', '-C', $packageRoot, 'ls-files', '--eol', '-z', '--', '.'], $packageRoot);
+
+	if ($result['code'] !== 0) {
+		return [];
+	}
+
+	$files = [];
+
+	foreach (explode("\0", $result['stdout']) as $line) {
+		if (preg_match('#^i/lf\s.*?\t(.+)$#s', $line, $match)) {
+			$files[str_replace('\\', '/', $match[1])] = true;
+		}
+	}
+
+	return $files;
+}
+
+/**
+ * After --tag: every file of the extension in the tag must be in ocmod.zip with the same
+ * bytes, and the zip must hold nothing else. Writes SHA-256 of both archives to SHA256SUMS.
+ */
+function verifyZipAgainstTag(string $packageGit, string $tag, string $relativeRoot, string $zipPath, string $buildRoot): void {
+	$tarPath = $buildRoot . DIRECTORY_SEPARATOR . 'tag.tar';
+	$tagDir = $buildRoot . DIRECTORY_SEPARATOR . 'tag';
+	removeTree($tagDir);
+
+	if (!mkdir($tagDir, 0777, true) && !is_dir($tagDir)) {
+		fail('Не удалось создать ' . $tagDir);
+	}
+
+	gitOutput(['git', '-C', $packageGit, '-c', 'core.autocrlf=false'], $packageGit, ['archive', '--format=tar', '--output=' . $tarPath, $tag, '--', $relativeRoot]);
+	extractTar($tarPath, $tagDir);
+	@unlink($tarPath);
+
+	$root = $tagDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeRoot);
+	$inTag = [];
+	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+
+	foreach ($iterator as $item) {
+		if ($item->isFile()) {
+			$inTag[relativeTo($root, $item->getPathname())] = $item->getPathname();
+		}
+	}
+
+	$inZip = [];
+
+	foreach (zipEntries($zipPath) as $name) {
+		if (!str_ends_with($name, '/')) {
+			$inZip[$name] = true;
+		}
+	}
+
+	$problems = [];
+
+	foreach ($inTag as $relative => $file) {
+		if (!isset($inZip[$relative])) {
+			$problems[] = 'нет в архиве: ' . $relative;
+		} elseif (zipRead($zipPath, $relative) !== file_get_contents($file)) {
+			$problems[] = 'отличается от тега: ' . $relative;
+		}
+	}
+
+	foreach (array_keys($inZip) as $relative) {
+		if (!isset($inTag[$relative])) {
+			$problems[] = 'нет в теге: ' . $relative;
+		}
+	}
+
+	removeTree($tagDir);
+
+	if ($problems) {
+		fail('Архив не совпадает с тегом ' . $tag . ":\n" . implode("\n", array_slice($problems, 0, 30)) . "\nТег создан локально: проверьте и при необходимости удалите его (git tag -d " . $tag . ').');
+	}
+
+	$sums = '';
+
+	foreach ([$zipPath, dirname($zipPath) . DIRECTORY_SEPARATOR . 'ocn_language_russian.install.zip'] as $archive) {
+		$sums .= hash_file('sha256', $archive) . '  ' . basename($archive) . "\n";
+	}
+
+	writeFile(dirname($zipPath) . DIRECTORY_SEPARATOR . 'SHA256SUMS', $sums);
+	fwrite(STDOUT, 'Архив совпадает с тегом ' . $tag . ': файлов ' . count($inTag) . '.' . PHP_EOL . $sums);
 }
 
 function shouldSkipSkeleton(string $relative): bool {

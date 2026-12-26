@@ -43,6 +43,23 @@ const CHECK_USAGE_WARN = [
 	'catalog/controller/mail/subscription.php' => ['text_subscription_trial'],
 ];
 
+/**
+ * Известные отличия набора HTML-тегов от en-gb: подпись переводчика в подвалах и текст
+ * после оформления заказа. Для них не печатается предупреждение «другие теги»; баланс
+ * пар тегов проверяется как у всех фраз.
+ */
+const CHECK_TAGS_KNOWN = [
+	'admin/language/ru-ru/common/footer.php'      => ['text_footer'],
+	'catalog/language/ru-ru/common/footer.php'    => ['text_powered'],
+	'catalog/language/ru-ru/checkout/success.php' => ['text_customer', 'text_guest'],
+];
+
+/** Собственные словари расширения: английский файл — эталон для русского. */
+const CHECK_OWN_DICTIONARIES = [
+	'admin/language/%s/language/russian.php',
+	'admin/language/%s/kit/risk.php',
+];
+
 /** Теги без закрывающей пары: их баланс не проверяется. */
 const CHECK_VOID_TAGS = ['br', 'hr', 'img', 'input', 'meta', 'link', 'wbr', 'source', 'col', 'area', 'base', 'embed', 'param', 'track'];
 
@@ -108,8 +125,57 @@ function checkTranslation(string $reference, string $staging): array {
 	}
 
 	checkUsage($report, $reference, $staging);
+	checkOwnDictionaries($report, $staging);
 
 	return $report;
+}
+
+/**
+ * Словари самого расширения (вкладки настроек, предупреждения Kit): русский против
+ * английского по ключам в обе стороны, подстановкам и разметке.
+ */
+function checkOwnDictionaries(array &$report, string $staging): void {
+	foreach (CHECK_OWN_DICTIONARIES as $pattern) {
+		$enPath = sprintf($pattern, 'en-gb');
+		$ruPath = sprintf($pattern, 'ru-ru');
+		$enFile = $staging . '/' . $enPath;
+		$ruFile = $staging . '/' . $ruPath;
+
+		if (!is_file($enFile) || !is_file($ruFile)) {
+			checkAdd($report, 'errors', 'file', is_file($enFile) ? $ruPath : $enPath, '', 'нет пары для словаря расширения');
+			continue;
+		}
+
+		$en = checkLoad($enFile);
+		$ru = checkLoad($ruFile);
+
+		foreach ([[$enPath, $en], [$ruPath, $ru]] as [$path, $data]) {
+			if (is_string($data)) {
+				checkAdd($report, 'errors', 'syntax', $path, '', $data);
+				continue 2;
+			}
+		}
+
+		$report['files']++;
+
+		foreach ($en as $key => $enValue) {
+			$report['keys']++;
+
+			if (!array_key_exists($key, $ru)) {
+				checkAdd($report, 'errors', 'key', $ruPath, (string)$key, 'en-gb: ' . checkQuote($enValue));
+			} elseif (is_string($enValue) && is_string($ru[$key])) {
+				checkPhrase($report, $ruPath, (string)$key, $enValue, $ru[$key]);
+
+				if (checkUnbalancedTags($enValue)) {
+					checkAdd($report, 'errors', 'html', $enPath, (string)$key, 'не сходятся пары тегов: ' . implode(', ', checkUnbalancedTags($enValue)));
+				}
+			}
+		}
+
+		foreach (array_diff_key($ru, $en) as $key => $value) {
+			checkAdd($report, 'errors', 'key', $enPath, (string)$key, 'есть только в ru-ru: ' . checkQuote($value));
+		}
+	}
 }
 
 function checkPhrase(array &$report, string $path, string $key, string $en, string $ru): void {
@@ -128,7 +194,7 @@ function checkPhrase(array &$report, string $path, string $key, string $en, stri
 
 	if ($unbalanced && !checkUnbalancedTags($en)) {
 		checkAdd($report, 'errors', 'html', $path, $key, 'не сходятся пары тегов: ' . implode(', ', $unbalanced));
-	} elseif (checkTagNames($en) !== checkTagNames($ru)) {
+	} elseif (checkTagNames($en) !== checkTagNames($ru) && !in_array($key, CHECK_TAGS_KNOWN[$path] ?? [], true)) {
 		checkAdd($report, 'warnings', 'tags', $path, $key, 'en-gb: ' . (implode(' ', checkTagNames($en)) ?: 'нет') . ', ru-ru: ' . (implode(' ', checkTagNames($ru)) ?: 'нет'));
 	}
 }

@@ -3,6 +3,7 @@ namespace Opencart\Admin\Controller\Extension\OcnLanguageRussian\Language;
 class Russian extends \Opencart\System\Engine\Controller
 {
 	private const EDITOR_SETTING = 'language_russian_editor_route';
+	private const REPOSITORY = 'ruOpenCart/opencart-language-russian-4';
 
 	/**
 	 * Events behind the Language Editor switch on the Fixes tab. Off by default:
@@ -83,6 +84,9 @@ class Russian extends \Opencart\System\Engine\Controller
 		$data['editor_route_error'] = $this->editorRouteEnabled() && !$this->editorRouteSupported() ? $this->language->get('error_editor_route') : '';
 		$data['extension_version'] = $this->extensionVersion();
 		$data['extension_links'] = $this->extensionLinks();
+		$data['can_upgrade'] = $this->user->hasPermission('modify', 'extension/ocn_language_russian/language/russian');
+		$data['has_source'] = $this->githubRepo() !== null;
+		$data['components'] = $this->components();
 
 		$this->load->model('localisation/language');
 
@@ -729,6 +733,56 @@ class Russian extends \Opencart\System\Engine\Controller
 		}
 	}
 
+	private function components(): array
+	{
+		$kit = json_decode(file_get_contents(DIR_EXTENSION . 'ocn_language_russian/system/library/kit/kit.json'), true);
+		$compatibility = $this->extensionInstall()['compatibility'] ?? [];
+		$minimum = $compatibility['opencart_min'] ?? '4.1.0.0';
+		$tested = $compatibility['opencart_tested'] ?? ['4.1.0.4'];
+		$php = $compatibility['php_min'] ?? (version_compare(VERSION, '4.1.0.4', '<') ? '8.0' : '8.1');
+		$rows = [
+			'module' => [
+				'name' => $this->language->get('heading_title'), 'version' => $this->extensionVersion(),
+				'repo' => self::REPOSITORY, 'docs' => 'https://opencart.name/start/russian-language'
+			],
+			'kit' => [
+				'name' => 'OCN Kit', 'version' => $kit['version'] ?? '—',
+				'repo' => 'ruOpenCart/ocn-kit', 'docs' => 'https://opencart.name/projects/ocn/kit'
+			],
+			'opencart' => [
+				'name' => 'OpenCart', 'version' => VERSION, 'minimum' => $minimum, 'tested' => $tested,
+				'status' => version_compare(VERSION, $minimum, '<') ? 'below' : (in_array(VERSION, $tested, true) ? 'tested' : 'untested'),
+				'repo' => 'opencart/opencart', 'docs' => 'https://opencart.name/'
+			],
+			'php' => [
+				'name' => 'PHP', 'version' => PHP_VERSION, 'minimum' => $php,
+				'status' => version_compare(PHP_VERSION, $php, '<') ? 'below' : 'ok',
+				'repo' => 'php/php-src', 'docs' => 'https://www.php.net/manual/' . $this->language->get('text_php_docs') . '/'
+			]
+		];
+
+		$this->load->model('setting/extension');
+		$theme = $this->model_setting_extension->getExtensionByCode('theme', 'ai_simple');
+		if (!empty($theme['extension'])) {
+			$install = $this->model_setting_extension->getInstallByCode($theme['extension']);
+			if (!empty($install['status']) && !empty($install['version'])) {
+				$rows['theme'] = [
+					'name' => 'AI Simple', 'version' => $install['version'],
+					'repo' => 'ruOpenCart/theme-ai-simple', 'docs' => 'https://opencart.name/projects/ai-simple'
+				];
+			}
+		}
+
+		foreach ($rows as $key => $row) {
+			$rows[$key]['help'] = $this->language->get('help_component_' . $key);
+			if (isset($row['status'])) {
+				$rows[$key]['result'] = $this->language->get('text_component_' . $row['status']);
+			}
+		}
+
+		return $rows;
+	}
+
 	public function check(): void
 	{
 		$this->load->language('extension/ocn_language_russian/language/russian');
@@ -748,9 +802,12 @@ class Russian extends \Opencart\System\Engine\Controller
 		}
 
 		if (!$json) {
-			$remote = $this->latestGithubRelease($repo);
+			$remote = $this->latestGithubRelease($repo, $empty);
 
-			if ($remote === null) {
+			if ($empty) {
+				$json['message'] = $this->language->get('text_update_empty');
+				$json['empty'] = true;
+			} elseif ($remote === null) {
 				$json['error'] = $this->language->get('error_update');
 			} else {
 				$local = $this->extensionVersion();
@@ -763,7 +820,7 @@ class Russian extends \Opencart\System\Engine\Controller
 					$json['message'] = sprintf($this->language->get($remote['kind'] === 'tag' ? 'text_update_tag' : 'text_update_available'), $remote['version']);
 				} else {
 					$json['newer'] = false;
-					$json['message'] = $this->language->get('text_update_current');
+					$json['message'] = $this->language->get($this->compareVersions($remote['version'], $local) < 0 ? 'text_update_ahead' : 'text_update_current');
 				}
 			}
 		}
@@ -793,7 +850,7 @@ class Russian extends \Opencart\System\Engine\Controller
 				$json['newer'] = $diff['newer'];
 				$json['message'] = $diff['newer']
 					? sprintf($this->language->get($remote['kind'] === 'tag' ? 'text_update_tag' : 'text_update_available'), $remote['version'])
-					: $this->language->get('text_update_current');
+					: $this->language->get($this->compareVersions($remote['version'], $this->extensionVersion()) < 0 ? 'text_update_ahead' : 'text_update_current');
 			}
 
 			if ($diff['error'] !== '') {
@@ -2755,12 +2812,16 @@ class Russian extends \Opencart\System\Engine\Controller
 	/**
 	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
-	private function latestGithubRelease(string $repo): ?array
+	private function latestGithubRelease(string $repo, ?bool &$empty = null): ?array
 	{
-		$release = $this->githubRelease($repo);
-		$tag = $this->githubBestTag($repo);
+		$release = $this->githubRelease($repo, $no_release);
+		$tag = $this->githubBestTag($repo, $no_tags);
+		$empty = $no_release && $no_tags;
 
-		if ($release === null && $tag === null) {
+		// A partial response can identify a newer candidate, but cannot confirm that we are up to date.
+		$partial = ($release === null && !$no_release) || ($tag === null && !$no_tags);
+		$available = $release ?? $tag;
+		if ($available === null || ($partial && $this->compareVersions($available['version'], $this->extensionVersion()) <= 0)) {
 			return null;
 		}
 
@@ -2774,9 +2835,10 @@ class Russian extends \Opencart\System\Engine\Controller
 	/**
 	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
-	private function githubRelease(string $repo): ?array
+	private function githubRelease(string $repo, ?bool &$empty = null): ?array
 	{
 		$response = $this->githubGet('https://api.github.com/repos/' . $repo . '/releases/latest', $repo);
+		$empty = $response['status'] === 404;
 
 		if ($response['status'] === 404) {
 			return null;
@@ -2793,11 +2855,7 @@ class Russian extends \Opencart\System\Engine\Controller
 			return null;
 		}
 
-		$url = trim((string)($response['body']['html_url'] ?? ''));
-
-		if ($url === '') {
-			$url = 'https://github.com/' . $repo . '/releases/tag/' . rawurlencode($ref);
-		}
+		$url = 'https://github.com/' . $repo . '/releases/tag/' . rawurlencode($ref);
 
 		return [
 			'version' => $version,
@@ -2810,8 +2868,9 @@ class Russian extends \Opencart\System\Engine\Controller
 	/**
 	 * @return array{version: string, url: string, kind: string, ref: string}|null
 	 */
-	private function githubBestTag(string $repo): ?array
+	private function githubBestTag(string $repo, ?bool &$empty = null): ?array
 	{
+		$empty = false;
 		$url = 'https://api.github.com/repos/' . $repo . '/tags?per_page=30';
 		$best = '';
 		$best_name = '';
@@ -2821,10 +2880,11 @@ class Russian extends \Opencart\System\Engine\Controller
 			$response = $this->githubGet($url, $repo);
 
 			if ($response['status'] !== 200 || !is_array($response['body'])) {
-				return $ok ? $this->tagResult($repo, $best, $best_name) : null;
+				return $ok && $this->compareVersions($best, $this->extensionVersion()) > 0 ? $this->tagResult($repo, $best, $best_name) : null;
 			}
 
 			$ok = true;
+			$empty = $page === 0 && $response['body'] === [];
 			$count = 0;
 
 			foreach ($response['body'] as $tag) {
@@ -3041,7 +3101,7 @@ class Russian extends \Opencart\System\Engine\Controller
 			return null;
 		}
 
-		return $match[1] . '/' . $match[2];
+		return strcasecmp($path, self::REPOSITORY) === 0 ? self::REPOSITORY : null;
 	}
 
 	/**
@@ -3050,7 +3110,7 @@ class Russian extends \Opencart\System\Engine\Controller
 	private function extensionLinks(): array
 	{
 		return [
-			'repository' => trim((string)($this->extensionInstall()['link'] ?? '')),
+			'repository' => 'https://github.com/' . self::REPOSITORY,
 			'forum' => 'https://forum.opencart.name/resources/Русский-язык-для-opencart-4.131/',
 			'site' => 'https://www.opencart.com/index.php?route=marketplace/extension/info&extension_id=39070'
 		];
@@ -3099,10 +3159,10 @@ class Russian extends \Opencart\System\Engine\Controller
 		}
 
 		$result['repo'] = $repo;
-		$remote = $this->latestGithubRelease($repo);
+		$remote = $this->latestGithubRelease($repo, $empty);
 
 		if ($remote === null || empty($remote['ref'])) {
-			$result['error'] = $this->language->get('error_update');
+			$result['error'] = $this->language->get($empty ? 'text_update_empty' : 'error_update');
 
 			return $result;
 		}

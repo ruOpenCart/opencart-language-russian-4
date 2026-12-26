@@ -4,7 +4,7 @@
   <div class="page-header">
     <div class="container-fluid">
       <div class="float-end">
-        <button type="button" id="button-check-update" data-bs-toggle="tooltip" title="{{ button_check_update }}" aria-label="{{ button_check_update }}" class="btn btn-secondary"><i class="fas fa-sync-alt"></i></button>
+        {% if has_source %}<button type="button" id="button-check-update" data-bs-toggle="tooltip" title="{{ button_check_update }}" aria-label="{{ button_check_update }}" class="btn btn-secondary"><i class="fas fa-sync-alt"></i></button>{% endif %}
         <button type="submit" id="button-save" form="form-language" data-bs-toggle="tooltip" title="{{ button_save }}" class="btn btn-primary"><i class="fas fa-save"></i></button>
         <a href="{{ back }}" data-bs-toggle="tooltip" title="{{ button_back }}" class="btn btn-light"><i class="fas fa-reply"></i></a></div>
       <h1>{{ heading_title }}</h1>
@@ -49,13 +49,13 @@
               <div class="row mb-3">
                 <div class="col-sm-10 offset-sm-2">
                   {% if extension_links.repository %}
-                    <a href="{{ extension_links.repository }}" class="me-3" target="_blank" rel="noopener">{{ text_repository }}</a>
+                    <a href="{{ extension_links.repository }}" class="me-3" target="_blank" rel="noopener noreferrer">{{ text_repository }}</a>
                   {% endif %}
                   {% if extension_links.forum %}
-                    <a href="{{ extension_links.forum }}" class="me-3" target="_blank" rel="noopener">{{ text_forum }}</a>
+                    <a href="{{ extension_links.forum }}" class="me-3" target="_blank" rel="noopener noreferrer">{{ text_forum }}</a>
                   {% endif %}
                   {% if extension_links.site %}
-                    <a href="{{ extension_links.site }}" target="_blank" rel="noopener">{{ text_site }}</a>
+                    <a href="{{ extension_links.site }}" target="_blank" rel="noopener noreferrer">{{ text_site }}</a>
                   {% endif %}
                 </div>
               </div>
@@ -290,25 +290,74 @@
             </fieldset>
           </div>
           <div id="tab-update" class="tab-pane">
-            <div class="row mb-3 mt-3">
-              <div class="col-sm-2 col-form-label">{{ entry_version_installed }}</div>
-              <div class="col-sm-10">
-                <div class="form-control-plaintext" id="update-installed-version">{{ extension_version }}</div>
-              </div>
+            <style>
+              #tab-update .ocn-components {container-type:inline-size}
+              #tab-update .ocn-name {cursor:help;text-decoration:underline dotted;text-underline-offset:4px}
+              #tab-update .ocn-link {display:inline-grid;place-items:center;width:34px;height:34px;border-radius:7px;font-size:17px;background:rgba(23,144,211,.08)}
+              #tab-update .ocn-link:is(:hover,:focus) {background:rgba(23,144,211,.2)}
+              #tab-update .badge {white-space:normal;line-height:1.4}
+              #tab-update .alert {padding:.5rem}
+              @container (max-width:720px) {
+                #tab-update table,#tab-update tbody {display:block}
+                #tab-update thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+                #tab-update tbody tr {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding:8px;border:1px solid var(--bs-border-color,#ccc)}
+                #tab-update tbody tr>* {border:0!important;padding:4px!important;overflow-wrap:anywhere}
+                #tab-update tbody th {grid-area:1/1}
+                #tab-update tbody td:nth-child(2) {grid-area:2/1/3/4}
+                #tab-update tbody td:last-child {grid-area:3/1/4/4}
+              }
+            </style>
+            {% set colors = {tested:'success', ok:'success', untested:'warning', below:'danger'} %}
+            <div class="ocn-components mt-3">
+              <table class="table table-bordered align-middle">
+                <thead><tr>
+                  <th scope="col">{{ column_name }}</th><th scope="col">{{ entry_version }}</th>
+                  <th scope="col" class="text-center">GitHub</th><th scope="col" class="text-center">{{ column_docs }}</th>
+                  <th scope="col">{{ column_update }}</th>
+                </tr></thead>
+                <tbody>
+                {% for key, row in components %}
+                  <tr data-component="{{ key }}">
+                    <th scope="row"><span class="ocn-name" tabindex="0" data-bs-toggle="tooltip" title="{{ row.help|e('html_attr') }}">{{ row.name|e }}</span></th>
+                    <td>
+                      <strong{% if key == 'module' %} id="update-installed-version"{% endif %}>{{ row.version|e }}</strong>
+                      {% if row.minimum %}<small class="d-block">{{ text_minimum }} {{ row.minimum|e }}</small>{% endif %}
+                    </td>
+                    <td class="text-center">
+                      <a class="ocn-link" href="https://github.com/{{ row.repo|e }}" target="_blank" rel="noopener noreferrer" title="{{ text_github|format(row.name)|e('html_attr') }}" aria-label="{{ text_github|format(row.name)|e('html_attr') }}"><i class="fa-brands fa-github" aria-hidden="true"></i></a>
+                    </td>
+                    <td class="text-center">
+                      <a class="ocn-link" href="{{ row.docs|e }}" target="_blank" rel="noopener noreferrer" title="{{ column_docs }} — {{ row.name|e }}" aria-label="{{ column_docs }} — {{ row.name|e }}"><i class="fa-solid fa-book-open" aria-hidden="true"></i></a>
+                    </td>
+                    <td>
+                      {% if key == 'module' %}
+                        {% if has_source %}
+                          <div id="update-remote" role="status">{{ text_update_unchecked }}</div>
+                          <div id="update-available-version"></div>
+                          <button type="button" class="btn btn-outline-primary btn-sm mt-1" data-ocn-version-check><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> {{ button_check_update }}</button>
+                        {% else %}
+                          {{ text_update_no_source }}
+                        {% endif %}
+                      {% elseif key == 'kit' %}{{ text_bundled }}
+                      {% elseif key == 'theme' %}{{ text_separate }}
+                      {% else %}
+                        <span class="badge text-bg-{{ colors[row.status] }}">{{ row.result }}</span>
+                        {% if row.tested %}<small class="d-block">{{ text_tested }} {{ row.tested|join(', ')|e }}</small>{% endif %}
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+                </tbody>
+              </table>
             </div>
-            <div class="row mb-3">
-              <div class="col-sm-2 col-form-label">{{ entry_version_available }}</div>
-              <div class="col-sm-10">
-                <div class="form-control-plaintext" id="update-available-version">{{ text_update_checking }}</div>
-                <div id="update-remote"></div>
-              </div>
-            </div>
+            {% if has_source %}
             <p>{{ text_update_help }}</p>
-            <div class="mb-3">
+            <div class="d-flex flex-wrap gap-2 mb-3">
               <button type="button" id="button-compare" data-icon="fa-search" class="btn btn-secondary"><i class="fas fa-search"></i> {{ button_compare }}</button>
-              <button type="button" id="button-upgrade" data-icon="fa-download" class="btn btn-secondary" disabled><i class="fas fa-download"></i> {{ button_upgrade }}</button>
+              {% if can_upgrade %}<button type="button" id="button-upgrade" data-icon="fa-download" class="btn btn-secondary" disabled><i class="fas fa-download"></i> {{ button_upgrade }}</button>{% endif %}
             </div>
             <div id="update-files"></div>
+            {% endif %}
             <nav class="d-flex flex-wrap align-items-center gap-3 my-3" aria-label="{{ text_release_forum }}">
               <strong>{{ text_release_forum }}</strong>
               <a href="https://forum.opencart.name/resources/opencart-russian-edition.147/" target="_blank" rel="noopener noreferrer">
@@ -744,7 +793,11 @@ $('#form-translation').on('submit', function(e) {
 
 var updateReady = false;
 
-$('#button-check-update').on('click', function() {
+$('a[href="#tab-update"]').on('shown.bs.tab', function() {
+    $('#alert-language-update').remove();
+});
+
+$('#button-check-update, [data-ocn-version-check]').on('click', function() {
     checkLanguageUpdate();
 });
 
@@ -826,7 +879,7 @@ checkLanguageUpdate();
 function checkLanguageUpdate() {
     var button = $('#button-check-update');
 
-    if (button.prop('disabled')) {
+    if (!button.length || button.prop('disabled')) {
         return;
     }
 
@@ -834,6 +887,9 @@ function checkLanguageUpdate() {
 
     button.data('ocn-checking', 1);
     button.prop('disabled', true);
+    $('[data-ocn-version-check]').prop('disabled', true);
+    $('#update-remote').text({{ text_update_checking|json_encode|raw }});
+    $('#update-available-version').empty();
     icon.removeClass('fa-sync-alt').addClass('fa-circle-notch fa-spin');
     $('#alert-language-update').remove();
 
@@ -842,6 +898,7 @@ function checkLanguageUpdate() {
         dataType: 'json',
         complete: function() {
             button.removeData('ocn-checking');
+            $('[data-ocn-version-check]').prop('disabled', false);
 
             if (languageSaving) {
                 button.data('ocn-lock-was', false);
@@ -893,21 +950,22 @@ function renderAvailableVersion(json) {
 
     box.empty();
 
-    if (!json || !json['version']) {
+    if (!json || !json['version'] || json['newer']) {
         return;
     }
 
+    box.text({{ entry_version_available|json_encode|raw }} + ' ');
     if (json['url']) {
         box.append($('<a>', {
             href: json['url'],
             target: '_blank',
-            rel: 'noopener',
+            rel: 'noopener noreferrer',
             text: json['version']
         }));
         return;
     }
 
-    box.text(json['version']);
+    box.append(document.createTextNode(json['version']));
 }
 
 function renderUpdateFiles(json) {
@@ -984,6 +1042,10 @@ function languageUpdateClass(json) {
         return 'alert-danger';
     }
 
+    if (json['empty']) {
+        return 'alert-info';
+    }
+
     if (json['newer']) {
         return json['kind'] === 'release' ? 'alert-success' : 'alert-info';
     }
@@ -1013,7 +1075,7 @@ function appendLanguageUpdateMessage(alert, json) {
         alert.append($('<a>', {
             href: json['url'],
             target: '_blank',
-            rel: 'noopener',
+            rel: 'noopener noreferrer',
             text: version
         }));
         alert.append(document.createTextNode(message.substring(start + version.length)));
@@ -1025,7 +1087,7 @@ function appendLanguageUpdateMessage(alert, json) {
         alert.append($('<a>', {
             href: json['url'],
             target: '_blank',
-            rel: 'noopener',
+            rel: 'noopener noreferrer',
             text: version
         }));
         return;
@@ -1035,6 +1097,10 @@ function appendLanguageUpdateMessage(alert, json) {
 }
 
 function renderLanguageUpdate(target, json, dismissible) {
+    if (dismissible && $('#tab-update').hasClass('active')) {
+        return;
+    }
+
     var type = languageUpdateClass(json);
     var alert = $('<div class="alert"></div>').addClass(type);
 
